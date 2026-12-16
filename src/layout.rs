@@ -258,3 +258,47 @@ impl Layout {
         area
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installation_controls_fit_at_common_windows_scales() {
+        for dpi in [96, 120, 144, 192] {
+            let mut wizard = Wizard::default();
+            wizard.primary();
+            let mut layout = Layout {
+                client: RECT {
+                    right: scale(WIDTH, dpi),
+                    bottom: scale(HEIGHT, dpi),
+                    ..RECT::default()
+                },
+                dpi,
+                wizard,
+                directory_focused: false,
+            };
+
+            let directory = layout.directory_frame();
+            let edit = layout.directory_edit();
+            let browse = layout.button(Button::Browse);
+            assert!(directory.left < edit.left && edit.right < directory.right);
+            assert!(directory.top < edit.top && edit.bottom < directory.bottom);
+            assert!(directory.right < browse.left && browse.right < layout.client.right);
+            assert!(layout.button(Button::Secondary).right < layout.button(Button::Primary).left);
+
+            let progress = layout.progress_track();
+            assert_eq!(layout.client.bottom - progress.bottom, layout.px(14));
+            assert_eq!(progress.left, layout.px(16));
+            assert!(layout.progress_label().bottom < progress.top);
+
+            layout.wizard.page = Page::Result(Outcome::Success);
+            let finish = layout.button(Button::Primary);
+            let desktop = layout.button(Button::CreateShortcut);
+            let startup = layout.button(Button::StartWithWindows);
+            assert!(desktop.left > 0 && desktop.right < startup.left);
+            assert!(startup.right < layout.client.right && startup.bottom < finish.top);
+            assert!(finish.bottom < layout.client.bottom);
+        }
+    }
+}

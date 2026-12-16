@@ -23,13 +23,14 @@ use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 use crate::directory::{self, DirectoryEdit, DirectoryError, EDIT_ID};
 use crate::install::{InstallError, InstallTask};
+use crate::integration::Package;
 use crate::layout::{Button, HEIGHT, Layout, TITLE_BAR_HEIGHT, WIDTH, scale};
 use crate::paint::Painter;
 use crate::wizard::{Action, CompletionOptions, Outcome, Page, Wizard};
 
 const TIMER_INTERVAL_MS: u32 = 80;
 
-pub(crate) fn run() -> Result<Option<CompletionOptions>> {
+pub(crate) fn run() -> Result<()> {
     // SAFETY: Window registration, creation, and message dispatch occur on this UI thread.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -51,7 +52,7 @@ pub(crate) fn run() -> Result<Option<CompletionOptions>> {
             dpi: Cell::new(dpi),
             buttons: Cell::new(None),
             wizard: Cell::new(Wizard::default()),
-            finished: Cell::new(None),
+            package: RefCell::new(None),
             directory: OnceCell::new(),
             task: RefCell::new(None),
             install_error: RefCell::new(None),
@@ -127,7 +128,7 @@ pub(crate) fn run() -> Result<Option<CompletionOptions>> {
         loop {
             match win::GetMessageW(&mut message, None, 0, 0).0 {
                 -1 => return Err(Error::from_thread()),
-                0 => return Ok(state.finished.get()),
+                0 => return Ok(()),
                 _ => {}
             }
             // Owner-drawn push buttons handle Space themselves. Enter activates the focused one.
@@ -195,7 +196,7 @@ struct InstallerWindow {
     dpi: Cell<u32>,
     buttons: Cell<Option<Buttons>>,
     wizard: Cell<Wizard>,
-    finished: Cell<Option<CompletionOptions>>,
+    package: RefCell<Option<Package>>,
     directory: OnceCell<DirectoryEdit>,
     task: RefCell<Option<InstallTask>>,
     install_error: RefCell<Option<HSTRING>>,
@@ -438,11 +439,14 @@ impl InstallerWindow {
         &self,
         hwnd: HWND,
         timer: usize,
-        result: std::result::Result<(), InstallError>,
+        result: std::result::Result<Package, InstallError>,
     ) {
         let mut wizard = self.wizard.get();
         let (action, directory_message) = match result {
-            Ok(()) => (wizard.installation_finished(timer, Outcome::Success), None),
+            Ok(package) => {
+                self.package.replace(Some(package));
+                (wizard.installation_finished(timer, Outcome::Success), None)
+            }
             Err(InstallError::Cancelled) => (
                 wizard.installation_finished(timer, Outcome::Cancelled),
                 None,
@@ -477,18 +481,40 @@ impl InstallerWindow {
             .map_err(|error| format!("无法启动后台安装任务（{error}）。"))
     }
 
+    fn finish_installation(&self, hwnd: HWND, options: CompletionOptions) {
+        let result = self
+            .package
+            .borrow()
+            .as_ref()
+            .ok_or_else(|| "无法读取已安装的示例包。".to_owned())
+            .and_then(|package| package.apply_choices(options));
+        if let Err(error) = result {
+            let message = HSTRING::from(format!("{error}\n请检查权限或调整勾选后重试。"));
+            // SAFETY: The installer owns the dialog and the text stays live until it returns.
+            unsafe {
+                win::MessageBoxW(
+                    Some(hwnd),
+                    &message,
+                    w!("安装选项"),
+                    win::MB_OK | win::MB_ICONWARNING,
+                )
+            };
+            return;
+        }
+        self.apply(hwnd, Action::Close);
+    }
+
     fn apply(&self, hwnd: HWND, action: Action) {
         // SAFETY: Timer requests and messages are confined to this live window on its UI thread.
         unsafe {
             match action {
                 Action::None => return,
-                Action::Close | Action::Finish(_) => {
-                    let queued = win::PostMessageW(Some(hwnd), win::WM_CLOSE, WPARAM(0), LPARAM(0));
-                    if queued.is_ok()
-                        && let Action::Finish(options) = action
-                    {
-                        self.finished.set(Some(options));
-                    }
+                Action::Close => {
+                    let _ = win::PostMessageW(Some(hwnd), win::WM_CLOSE, WPARAM(0), LPARAM(0));
+                    return;
+                }
+                Action::Finish(options) => {
+                    self.finish_installation(hwnd, options);
                     return;
                 }
                 Action::RepaintProgress => {
@@ -503,6 +529,7 @@ impl InstallerWindow {
                 }
                 Action::StartInstallation(timer) => {
                     self.install_error.replace(None);
+                    self.package.replace(None);
                     self.show_page(hwnd);
                     match self.start_installation(hwnd, timer) {
                         Ok(task) => {

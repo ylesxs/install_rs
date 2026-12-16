@@ -183,7 +183,7 @@ cargo rustc --release --locked --target-dir target/directory-preview -- -C targe
 
 ## 2026-12-16 · 模块 4 · 文件安装与失败处理
 
-**已完成，待用户确认。**
+**已通过用户验收。**
 
 ### 交付内容
 
@@ -208,9 +208,61 @@ cargo rustc --release --locked --target-dir target/install-preview -- -C target-
 
 ## 2026-12-16 · 模块 4 · 安装目录提示调整
 
-**已完成，待用户确认。**
+**已通过用户验收。**
 
 - 安装目录无效、无法使用或出现同名示例包时，在安装选项页弹出原因。关闭提示后保留原路径，并将焦点移回目录输入框。
 - 15 项 Rust 测试、格式检查、Clippy 和发布构建通过。Windows 实测相对路径、选中已有文件、同名目录冲突和更换目录后成功安装。
 
 更新后的预览程序位于 `target\install-preview\release\install-rs.exe`。
+
+## 2026-12-16 · 模块 5 · Windows 集成
+
+**已通过用户验收。**
+
+### 交付内容
+
+- 按当前 Windows 用户权限安装。完成页勾选「创建快捷方式」或「开机自启动」后，点击「完成」会分别写入当前用户的桌面或启动文件夹。两个入口均通过已安装的示例程序打开说明文件，自启动在当前用户登录时触发。[Windows Shell 快捷方式](https://learn.microsoft.com/en-us/windows/win32/shell/links) · [Windows 启动应用](https://support.microsoft.com/en-us/windows/experience/startup-boot/configure-startup-applications-in-windows)
+- 文件安装完成时在当前用户的 `Uninstall` 注册表路径登记「InstallRs 示例」。确认卸载后清理本次创建的入口和示例文件，保留用户添加的文件。各次安装使用独立标识和登记项。
+- 安装时写入卸载登记失败会清理本次文件。完成页配置入口失败时会显示原因，可调整选项后重试。
+
+### 验证结果
+
+- 17 项 Rust 测试、格式检查、Clippy 和静态 CRT 发布构建通过，覆盖链接冲突、重复配置、卸载登记失败回滚和用户文件保留。
+- 用隔离的文件夹和注册表路径完成 Windows 界面验证。核对了默认选择、同时勾选两项、取消卸载、确认卸载，以及快捷方式、卸载登记和临时卸载程序的清理。实际系统设置列表与重新登录后的启动将在第 6 模块的干净环境验证。
+
+### 运行方式
+
+双击 `target\integration-preview\release\install-rs.exe`，选一个新目录安装示例包。可在 Windows「已安装的应用」中找到「InstallRs 示例」并卸载。
+
+```powershell
+cargo rustc --release --locked --target-dir target/integration-preview -- -C target-feature=+crt-static
+```
+
+待用户确认后进入模块 6“打包与发布验证”。
+
+## 2026-12-16 · 模块 6 · 打包与发布验证
+
+**发布候选已生成，本机验证通过，独立 Windows 环境验收待完成。**
+
+### 发布包
+
+- 输出位于 `target\distribution`。其中 `InstallRs-0.1.0-windows-x64.exe` 内置示例说明、插画和许可，旁边提供 SHA-256 文件和 MIT 许可副本。示例安装与卸载使用当前用户权限。
+- EXE 为 x64 Windows GUI 程序，版本为 0.1.0，大小为 1,400,320 字节。已检查静态 CRT、`asInvoker` 和 Per-Monitor V2 清单、内置许可及 SHA-256。同一工作区重复打包的 EXE 哈希一致。该候选包尚未签名。[Windows 应用清单](https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests)
+
+### 构建与发布
+
+在装有 Rust x64 MSVC 工具链、Visual Studio C++ 工具和 Windows SDK 的 x64 开发人员 PowerShell 中，从仓库根目录运行以下命令。本次使用 Rust 1.100.1、Visual Studio 2026 和 Windows SDK 10.0.28000.0。
+
+```powershell
+.\scripts\package-windows.ps1
+Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.0-windows-x64.exe
+```
+
+版本号取自 Cargo，资源编译后嵌入 EXE，构建使用锁定的依赖。分发时一并提供校验文件与许可副本。
+
+### 验证结果
+
+- 18 项 Rust 测试、格式检查和 Clippy 通过。布局测试覆盖 100%、125%、150% 和 200% 缩放。
+- 在 Windows 11 家庭版 26H2 x64（26300.10251）运行从发布目录单独取出的 EXE。实测在 125% 和 200% 显示器之间移动窗口，分别核对了 750 × 525 和 1200 × 840 像素客户区及控件边界。
+- 在包含中文、空格和 `&` 的临时路径安装，核对示例内容、已安装程序的哈希和当前用户的卸载登记。Windows「程序和功能」枚举到该登记。运行了已安装的示例启动程序，并实测确认卸载会清理登记和本次文件、保留已有文件。
+- 当前机器为 Windows 家庭版，缺少 Windows Sandbox 和可用的独立 Windows 测试机。独立环境验收需要复测从新用户会话安装、两项均勾选、登录触发启动、系统设置应用列表显示和卸载清理。[Windows Sandbox 版本要求](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/)

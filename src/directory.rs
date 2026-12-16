@@ -17,7 +17,7 @@ use windows::Win32::UI::Shell::{
     SHCreateItemFromParsingName, SHGetKnownFolderPath, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging as win;
-use windows::core::{Error, HRESULT, PCWSTR, PWSTR, Result, w};
+use windows::core::{Error, GUID, HRESULT, PCWSTR, PWSTR, Result, w};
 
 use crate::layout::scale;
 
@@ -153,18 +153,23 @@ fn invalid_name(name: &OsStr) -> bool {
 }
 
 fn default_directory() -> Option<PathBuf> {
+    known_folder(&FOLDERID_LocalAppData)
+        .ok()
+        .map(|path| path.join("InstallRs"))
+}
+
+pub(crate) fn known_folder(folder: &GUID) -> Result<PathBuf> {
     // SAFETY: Query the current user's known folder. The shell allocates the returned string.
     unsafe {
-        let raw = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KNOWN_FOLDER_FLAG(0), None).ok()?;
-        take_shell_path(raw).map(|path| path.join("InstallRs"))
+        let raw = SHGetKnownFolderPath(folder, KNOWN_FOLDER_FLAG(0), None)?;
+        take_shell_path(raw).ok_or_else(|| Error::new(E_UNEXPECTED, "Windows 返回了空目录"))
     }
 }
 
 pub(crate) fn browse(owner: HWND, current: &Path) -> Result<Option<PathBuf>> {
+    let _apartment = Apartment::enter()?;
     // SAFETY: The installer invokes this on its UI thread, which owns the modal dialog.
     unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let _apartment = Apartment;
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let options = dialog.GetOptions()?;
@@ -200,7 +205,15 @@ pub(crate) fn browse(owner: HWND, current: &Path) -> Result<Option<PathBuf>> {
     }
 }
 
-struct Apartment;
+pub(crate) struct Apartment(std::marker::PhantomData<*const ()>);
+
+impl Apartment {
+    pub(crate) fn enter() -> Result<Self> {
+        // SAFETY: The guard holds a reference to the calling thread's COM apartment.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        Ok(Self(std::marker::PhantomData))
+    }
+}
 
 impl Drop for Apartment {
     fn drop(&mut self) {

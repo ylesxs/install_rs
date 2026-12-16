@@ -2,7 +2,9 @@
 
 mod directory;
 mod install;
+mod integration;
 mod layout;
+mod maintenance;
 mod paint;
 mod window;
 mod wizard;
@@ -16,8 +18,10 @@ static WELCOME_IMAGE: [u8; include_bytes!("../assets/welcome.png").len()] =
     *include_bytes!("../assets/welcome.png");
 
 fn main() -> ExitCode {
-    if let Err(error) = window::run() {
-        let message = HSTRING::from(format!("无法打开安装向导：{error}"));
+    let result = maintenance::run_if_requested()
+        .unwrap_or_else(|| window::run().map_err(|error| format!("无法打开安装向导：{error}")));
+    if let Err(error) = result {
+        let message = HSTRING::from(error);
         // SAFETY: The message and caption stay valid until the modal dialog returns.
         unsafe { MessageBoxW(None, &message, w!("安装向导"), MB_OK | MB_ICONERROR) };
         return ExitCode::FAILURE;
