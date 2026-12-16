@@ -1,0 +1,216 @@
+# 开发记录
+
+各模块的范围和验收标准见 [开发计划](development-plan.md)。
+
+## 2026-12-16 · 模块 1 · Windows 工程与欢迎窗口
+
+**已完成，待用户确认。**
+
+### 交付内容
+
+- 初始化单个 Rust 二进制工程，接入 `gpui-fast` 和 `gpui-fast-platform` 0.1.23，生成 `Cargo.lock`。
+- 创建中文欢迎窗口，使用原生 Windows 标题栏。窗口标题暂定为“安装向导”，初始客户区为 640 × 380 逻辑像素。
+- 欢迎页提供“关闭”按钮，支持鼠标点击和 Enter。窗口关闭后，应用进程正常退出。
+
+### 验证结果
+
+- 在 Windows 11 x64（内部版本 26300）上使用 Rust 1.100.1 和 MSVC 构建，`cargo build --locked` 通过。
+- `cargo fmt -- --check` 和 `cargo clippy --all-targets --all-features --locked -- -D warnings` 通过。
+- 在 125% 显示缩放下检查窗口截图，中文和按钮正常呈现。分别通过按钮点击、Enter 和标题栏关闭操作退出，三次退出码均为 `0`。
+
+### 运行方式
+
+可双击已构建的 `target\debug\install-rs.exe` 查看预览。在 Visual Studio 的 x64 开发者 PowerShell 中，也可从仓库根目录启动。
+
+```powershell
+cargo run --locked
+```
+
+### 下一模块
+
+待确认后进入模块 2“安装向导与页面状态”，用模拟任务串起安装选项、进度、成功及失败流程。
+
+## 2026-12-16 · 模块 1 · 自绘标题栏与欢迎页调整
+
+**已完成，待用户确认。**
+
+- 将标题栏改为 GPUI 自绘。左侧留白区域可拖动窗口，右上角提供最小化和关闭按钮。
+- 从用户提供的 Lark 8.11.11 安装包中读取界面资源，参考其浅色背景、居中布局和紧凑的窗口控件。新版采用浅蓝渐变、独立的安装盒插画和居中的主按钮，客户区尺寸为 600 × 420 逻辑像素。
+- 插画使用内置 ImageGen 生成并嵌入程序。[插画资源](../assets/welcome.png)
+
+### 验证结果
+
+- 在 Windows 11 x64、125% 显示缩放下检查实际窗口，确认自绘控件与欢迎页内容正常呈现。
+- 实测鼠标拖动窗口、最小化及恢复。点击标题栏关闭、点击欢迎页“关闭”及按 Enter 均正常退出，退出码为 `0`。
+- 格式检查、锁定依赖的构建以及 Clippy 检查均通过。本轮使用独立构建目录避开原目录中的 DLL 链接错误，预览程序位于 `target\ui-preview\debug\install-rs.exe`。
+
+### 运行方式
+
+可双击预览程序，也可在 Visual Studio 的 x64 开发者 PowerShell 中从仓库根目录启动。
+
+```powershell
+cargo run --locked --target-dir target/ui-preview
+```
+
+<details>
+<summary>插画生成和修订提示词</summary>
+
+> Create a square, standalone 3D hero illustration for a refined Windows installation wizard. Center a compact frosted-glass software package with rounded edges and a single cobalt-to-periwinkle downward arrow suspended above it. Use a three-quarter studio view, pale ice-blue surfaces, crisp silhouettes, subtle lavender reflections, and a soft contained contact shadow. Keep the subject within the central 80 percent of the square and legible at 176 pixels. Use a genuinely transparent backdrop. No text, logos, UI chrome, ornaments, or branding.
+
+> Make one isolated edit to this illustration. Remove all four blue panels from the front of the frosted glass package. Reconstruct a smooth, completely blank package face with the original subtle icy-blue and lavender lighting. Keep the cobalt arrow, package shape and camera angle, contact shadow, central framing, and genuine transparent background. The blank face has no text, symbols, badges, windows, or brand marks.
+
+</details>
+
+本轮结束后等待确认，再进入模块 2“安装向导与页面状态”。
+
+## 2026-12-16 · 模块 1 · 迁移到 Windows 原生 GUI
+
+**已通过用户验收。**
+
+- 从工程和锁文件移除 `gpui-fast` 及其依赖。Rust 侧只直接依赖 Microsoft 的 `windows` API 绑定。
+- 用 Win32 管理窗口、原生按钮、输入和 DPI，用 GDI+ 绘制渐变、中文字、嵌入式插画与自绘控件。
+- 标题栏通过 Windows 的窗口命中测试支持拖动。右上角的最小化和关闭、欢迎页关闭按钮以及 Tab 和 Enter 均可操作。
+
+### 构建体积
+
+| 构建 | `.exe` 字节 | 大小 |
+| --- | ---: | ---: |
+| 迁移前的 GPUI 调试版 | 36,048,896 | 34.38 MiB |
+| Win32 调试版 | 1,120,256 | 1.07 MiB |
+| Win32 发布版（静态链接 MSVC CRT） | 1,115,136 | 1.06 MiB |
+
+两份调试版均内嵌同一插画。迁移后调试版体积减少约 96.9%。使用 `dumpbin /dependents` 确认上述发布版只导入 Windows 系统 DLL。
+
+### 验证结果
+
+- `cargo fmt -- --check`、Clippy、锁定依赖的调试构建和发布构建均通过。
+- 在 Windows 11 x64、125% 显示缩放下运行发布版，确认 750 × 525 像素客户区正常绘制。实测标题栏拖动、最小化及恢复、两个关闭按钮和 Tab 焦点切换，按 Enter 正常退出。
+
+### 运行方式
+
+在 Visual Studio 的 x64 开发者 PowerShell 中，从仓库根目录启动预览。
+
+```powershell
+cargo run --locked --target-dir target/native-preview
+```
+
+本轮发布版位于 `target\native-preview\release\install-rs.exe`，可双击运行。使用以下命令复现带静态 CRT 的构建。
+
+```powershell
+cargo rustc --release --locked --target-dir target/native-preview -- -C target-feature=+crt-static
+```
+
+用户验收后进入模块 2“安装向导与页面状态”。
+
+## 2026-12-16 · 模块 2 · 安装向导与页面状态
+
+**已完成，待用户确认。**
+
+### 交付内容
+
+- 串起欢迎页、安装选项、安装进度和结果页。选项页可选择模拟成功或模拟失败，也可返回欢迎页。
+- 模拟安装期间显示进度和百分比，可随时取消。失败或取消后可返回选项，切换结果并重新开始。
+- 每次模拟任务有独立的 Win32 计时器编号。取消和重试时校验编号，避免消息队列中的旧计时消息改变当前页面。[Win32 计时器说明](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-killtimer)
+
+### 验证结果
+
+- 五项状态测试通过，覆盖返回、成功、失败重试、取消后收到旧计时消息和计时器启动失败。
+- 在 Windows 11 x64、125% 显示缩放下实测页面切换、Tab 与 Enter、模拟进度、取消、失败后重试成功，以及进行中通过标题栏关闭。窗口拖动和最小化恢复通过回归验证。
+- 格式检查、Clippy 和发布构建通过。带静态 MSVC CRT 的发布版约 1.08 MiB。
+
+### 运行方式
+
+双击 `target\wizard-preview\release\install-rs.exe` 预览。也可在 Visual Studio 的 x64 开发者 PowerShell 中从仓库根目录启动。
+
+```powershell
+cargo run --locked --target-dir target/wizard-preview
+```
+
+使用以下命令复现带静态 CRT 的发布版。
+
+```powershell
+cargo rustc --release --locked --target-dir target/wizard-preview -- -C target-feature=+crt-static
+```
+
+待用户确认后进入模块 3“安装选项与目录”。
+
+## 2026-12-16 · 模块 2 · 进度页和取消确认调整
+
+**已通过用户验收。**
+
+- 进度条移至窗口底部，左右各留 16 逻辑像素，距底边 14 逻辑像素。百分比显示在进度条上方，进度页移除「取消」按钮。
+- 安装期间点击右上角关闭按钮或触发系统关闭操作，弹出「是否要取消安装？」确认框。提示期间暂停模拟进度。选择「否」从原进度继续，选择「是」进入已取消页，可返回选项重试。
+- 六项状态测试、Clippy 和发布构建通过。在 Windows 11 x64、125% 缩放下实测两种确认选项、取消后重试和欢迎页关闭。
+
+更新后的预览程序位于 `target\wizard-preview\release\install-rs.exe`。
+
+## 2026-12-16 · 模块 3 · 安装选项与目录
+
+**已通过用户验收。**
+
+### 交付内容
+
+- 安装选项页提供可编辑的安装目录，默认取当前用户的 `%LOCALAPPDATA%\InstallRs`。通过「浏览」可在 Windows 文件夹选择器中选取目录。[Windows 已知文件夹](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath) · [Windows 文件夹选择器](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-ifileopendialog)
+- 点击「开始安装」时检查绝对路径、非法字符、保留名称和目录层级。已有文件不能作为安装目录，现有目录下的新子目录可以作为目标。校验失败会在输入框下方提示并将焦点移回输入框。[Windows 路径命名规则](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
+- 取消浏览、返回欢迎页和取消模拟安装后重试时，已输入或选中的目录会保留。
+
+### 验证结果
+
+- 11 项 Rust 测试、格式检查、Clippy 和发布构建均通过。
+- 在 Windows 11 x64、200% 显示缩放下实测默认目录、Tab 导航、相对路径与已有文件的错误提示、中文及空格目录的浏览与修改，以及返回和重试后的目录保留。
+- 用尚未创建的中文子目录完成模拟安装，验证了预检能够接受有效上级目录下的新目标。
+
+### 运行方式
+
+双击 `target\directory-preview\release\install-rs.exe` 启动安装向导。在 Visual Studio 的 x64 开发者 PowerShell 中可用以下命令复现静态 CRT 发布版。
+
+```powershell
+cargo rustc --release --locked --target-dir target/directory-preview -- -C target-feature=+crt-static
+```
+
+待用户确认后进入模块 4“文件安装与失败处理”。
+
+## 2026-12-16 · 模块 3 · 完成页选项补充
+
+**已通过用户验收。**
+
+- 安装成功页以并排的复选框和文字显示「创建快捷方式」和「开机自启动」。两项默认不勾选，可独立选择。
+- 点击「完成」时，向导将勾选状态纳入完成结果。第 5 模块根据这些选择创建快捷方式和配置开机自启动。
+- 12 项 Rust 测试、格式检查、Clippy 和发布构建通过。在 Windows 11 x64、200% 缩放下实测完成页的默认状态、鼠标及键盘操作和点击「完成」退出，并检查了失败和取消页面。
+- 样式调整后，在 Windows 上验证默认、悬停和勾选时的底色均与页面一致。点击文字或方框，以及用 Tab 聚焦后按空格，均可切换勾选状态。
+
+更新后的预览程序位于 `target\directory-preview\release\install-rs.exe`。
+
+## 2026-12-16 · 模块 4 · 文件安装与失败处理
+
+**已完成，待用户确认。**
+
+### 交付内容
+
+- 后台任务按块写入内置示例包，进度按实际写入的字节数更新。写完并保存后通过同目录重命名将整个包移入「示例包」子目录，包含 `使用说明.txt` 和 `资源\欢迎.png`。[Win32 MoveFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefilew)
+- 安装时点右上角关闭或触发系统关闭，会弹出取消确认。选择「否」继续写入，选择「是」等待清理后显示已取消。如果清理遇到系统错误，结果页会提示检查安装目录。
+- 同名冲突会保留原有文件并提供失败原因。失败或取消时只清理本次创建的文件及空目录，原先选择的安装目录可在返回后修改或重试。
+
+### 验证结果
+
+- 14 项 Rust 测试、格式检查、Clippy 和静态 CRT 发布构建通过。新增测试覆盖完整文件安装、写入后的取消清理、提交时的同名冲突和并发安装。
+- 在 Windows 11 x64 实测标题栏确认取消、拒绝系统关闭后继续、同名冲突及更换目录重试。已核对中文及空格路径下的文件 SHA-256，并检查原有文件和已安装的示例包。
+
+### 运行方式
+
+双击 `target\install-preview\release\install-rs.exe`。示例包体积较小，安装进度页会随实际写入完成而切换。可选择一个新目录验收成功流程，再选同一目录验收冲突和重试。
+
+```powershell
+cargo rustc --release --locked --target-dir target/install-preview -- -C target-feature=+crt-static
+```
+
+待用户确认后进入模块 5“Windows 集成”。
+
+## 2026-12-16 · 模块 4 · 安装目录提示调整
+
+**已完成，待用户确认。**
+
+- 安装目录无效、无法使用或出现同名示例包时，在安装选项页弹出原因。关闭提示后保留原路径，并将焦点移回目录输入框。
+- 15 项 Rust 测试、格式检查、Clippy 和发布构建通过。Windows 实测相对路径、选中已有文件、同名目录冲突和更换目录后成功安装。
+
+更新后的预览程序位于 `target\install-preview\release\install-rs.exe`。
