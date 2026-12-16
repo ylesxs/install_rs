@@ -2,7 +2,7 @@
 
 ## 项目目标
 
-使用 Rust 和 Windows 原生 API 构建桌面安装器。Win32 管理窗口、控件和输入，GDI+ 绘制界面。首个发布候选面向 Windows 11 x64（MSVC），覆盖欢迎页、安装选项、安装进度和结果反馈。实测系统版本和发布验证状态见开发记录。
+使用 Rust 和 Windows 原生 API 构建桌面安装器。Win32 管理窗口、控件和输入，GDI+ 绘制界面。发布目标包括 Windows 10 和 Windows 11，安装包采用 x86 与 x64 MSVC 构建。实测系统版本和发布验证状态见开发记录。
 
 界面采用独立的视觉设计。欢迎页参考用户提供的 Lark 8.11.11 安装包，以浅色背景、居中布局和紧凑的标题栏控件为视觉方向。窗口标题暂用“安装向导”，实际名称和品牌资源随项目确定。[安装流程参考](https://www.ggniu.cn/articles/nsniuniuskin_new.html)
 
@@ -16,8 +16,12 @@
 | 4. 文件安装与失败处理 | 用本地示例安装包接入后台安装任务，汇报实际进度，处理错误与取消 | 正常安装时文件完整，失败或取消时清理本次产生的文件，目标目录中的既有文件得到保留 |
 | 5. Windows 集成 | 确认安装范围与权限需求，按完成页选项创建快捷方式和配置开机自启动，接入卸载入口 | 快捷方式和开机自启动按勾选结果设置，权限不足时有明确提示，卸载能清理本次安装登记的项目 |
 | 6. 打包与发布验证 | 确认负载打包方式，生成可分发的 `.exe`，记录构建和发布步骤 | 在约定的干净 Windows 环境中完成安装、启动和卸载，检查常用显示缩放下的布局 |
+| 7. Windows 10 与 x86 兼容 | 增加 Windows 10 验收范围和 32 位安装包 | Windows 10 22H2 x86、Windows 10 22H2 x64 及 Windows 11 x64 可完成安装、启动和卸载。Windows 11 x64 上也验证 x86 安装包 |
+| 8. 国际化与语言配置 | 集中维护语言资源，提供简体中文和英语，支持配置界面语言 | 安装页面、确认框、错误提示和卸载使用所选语言。未配置时按系统语言选择，缺少翻译时使用默认语言 |
 
 界面负责页面与交互，安装任务负责文件操作并回传进度和结果。先用单个 Cargo 工程，随功能落地再拆分对应的 Rust 模块。
+
+Windows 11 使用 64 位系统。Win11 上的 32 位兼容通过在 Windows 11 x64 上运行 x86 安装包验收。[Windows 版本与架构](https://support.microsoft.com/en-us/windows/experience/compatibility/32-bit-and-64-bit-windows-frequently-asked-questions) · [WOW64](https://learn.microsoft.com/en-us/windows/win32/winprog64/running-32-bit-applications)
 
 ## 每轮交付
 

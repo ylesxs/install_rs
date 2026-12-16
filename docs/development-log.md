@@ -266,3 +266,15 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - 在 Windows 11 家庭版 26H2 x64（26300.10251）运行从发布目录单独取出的 EXE。实测在 125% 和 200% 显示器之间移动窗口，分别核对了 750 × 525 和 1200 × 840 像素客户区及控件边界。
 - 在包含中文、空格和 `&` 的临时路径安装，核对示例内容、已安装程序的哈希和当前用户的卸载登记。Windows「程序和功能」枚举到该登记。运行了已安装的示例启动程序，并实测确认卸载会清理登记和本次文件、保留已有文件。
 - 当前机器为 Windows 家庭版，缺少 Windows Sandbox 和可用的独立 Windows 测试机。独立环境验收需要复测从新用户会话安装、两项均勾选、登录触发启动、系统设置应用列表显示和卸载清理。[Windows Sandbox 版本要求](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/)
+
+## 2026-12-16 · 模块 7 · Windows 10 与 x86 兼容
+
+**两个架构的发布候选已生成，Windows 11 x64 本机验证通过，Windows 10 实机验收待完成。**
+
+- 打包脚本可分别构建 x86 和 x64。x64 是默认目标，指定 `-Architecture x86` 可构建 32 位包。两个 EXE 及各自的 SHA-256 校验文件位于 `target\distribution`。
+- 32 位构建按目标指针宽度写入窗口状态。开发、测试和发布构建均声明 `asInvoker`，使向导使用当前用户权限。发布包还嵌入各自的架构与 Windows 10/11 兼容清单。[窗口数据接口](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowlongptrw) · [微软 UAC 说明](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/architecture)
+- x86 和 x64 各通过 18 项 Rust 测试和 Clippy 检查。已核对两份 EXE 的架构、静态 CRT、清单及 SHA-256。
+- 在 Windows 11 x64 26H2 实测两个发布包的安装、启动、卸载和 125%／200% 跨屏布局。已确认 x86 进程运行在 WOW64 下，当前用户的卸载登记在「程序和功能」中可见，卸载后保留已有文件。[WOW64](https://learn.microsoft.com/en-us/windows/win32/winprog64/running-32-bit-applications)
+- Windows 10 22H2 作为验收基线。当前机器缺少 Windows 10 x86 和 x64 测试环境，需要补齐这两种系统的实际安装、启动及卸载验证。
+
+待用户确认后进入模块 8「国际化与语言配置」。

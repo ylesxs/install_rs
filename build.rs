@@ -1,0 +1,20 @@
+use std::env;
+use std::path::PathBuf;
+
+fn main() {
+    println!("cargo::rerun-if-env-changed=INSTALL_RS_RELEASE_RESOURCE");
+    if env::var("CARGO_CFG_TARGET_ENV").ok().as_deref() != Some("msvc") {
+        return;
+    }
+
+    if let Some(resource) = env::var_os("INSTALL_RS_RELEASE_RESOURCE").map(PathBuf::from) {
+        println!("cargo::rerun-if-changed={}", resource.display());
+        // The release resource already contains the process manifest.
+        println!("cargo::rustc-link-arg=/MANIFEST:NO");
+        println!("cargo::rustc-link-arg={}", resource.display());
+    } else {
+        // A manifest also declares the per-user execution level for builds run by Cargo.
+        println!("cargo::rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo::rustc-link-arg=/MANIFESTUAC:level='asInvoker'");
+    }
+}

@@ -1,18 +1,26 @@
 [CmdletBinding()]
-param()
+param(
+    [ValidateSet('x86', 'x64')]
+    [string]$Architecture = 'x64'
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if (-not (Get-Command rc.exe -ErrorAction SilentlyContinue) -or
     -not (Get-Command link.exe -ErrorAction SilentlyContinue)) {
-    throw 'Run this script from an x64 Visual Studio Developer PowerShell with the Windows SDK.'
+    throw "Run this script from a Visual Studio Developer PowerShell targeting $Architecture with the Windows SDK."
 }
 
 $project = [IO.Directory]::GetParent($PSScriptRoot).FullName
-$rustTarget = 'x86_64-pc-windows-msvc'
+$Architecture = $Architecture.ToLowerInvariant()
+$rustTarget, $manifestArchitecture = if ($Architecture -eq 'x86') {
+    'i686-pc-windows-msvc', 'x86'
+} else {
+    'x86_64-pc-windows-msvc', 'amd64'
+}
 $build = Join-Path $project 'target\package-build'
-$resources = Join-Path $build 'resources'
+$resources = Join-Path $build "$rustTarget\resources"
 $distribution = Join-Path $project 'target\distribution'
 
 Push-Location -LiteralPath $project
@@ -27,14 +35,14 @@ try {
     $versionParts = @($components | ForEach-Object { [uint16]::Parse($_) }) + 0
     $fileVersion = $versionParts -join ','
     $assemblyVersion = $versionParts -join '.'
-    $filename = "InstallRs-$version-windows-x64.exe"
+    $filename = "InstallRs-$version-windows-$Architecture.exe"
 
     $null = New-Item -ItemType Directory -Force -Path $resources, $distribution
     Copy-Item -LiteralPath (Join-Path $project 'LICENSE') -Destination $resources -Force
     $manifest = @"
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="InstallRs.Setup" version="$assemblyVersion" processorArchitecture="amd64" />
+  <assemblyIdentity type="win32" name="InstallRs.Setup" version="$assemblyVersion" processorArchitecture="$manifestArchitecture" />
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
@@ -99,17 +107,23 @@ END
     $compiled = Join-Path $resources 'install-rs.res'
     $resourceHash = (Get-FileHash -LiteralPath $compiled -Algorithm SHA256).Hash
     $compiledResource = Join-Path $resources "install-rs-$resourceHash.res"
-    Copy-Item -LiteralPath $compiled -Destination $compiledResource -Force
+    if (-not (Test-Path -LiteralPath $compiledResource)) {
+        Copy-Item -LiteralPath $compiled -Destination $compiledResource
+    }
     $buildArgs = @(
         'rustc', '--locked', '--release', '--bin', 'install-rs',
         '--target', $rustTarget, '--target-dir', $build, '--',
-        '-C', 'target-feature=+crt-static',
-        '-C', 'link-arg=/MANIFEST:NO',
-        '-C', "link-arg=$compiledResource"
+        '-C', 'target-feature=+crt-static'
     )
-    & cargo @buildArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "Release build failed with exit code $LASTEXITCODE."
+    $previousResource = [Environment]::GetEnvironmentVariable('INSTALL_RS_RELEASE_RESOURCE', 'Process')
+    try {
+        $env:INSTALL_RS_RELEASE_RESOURCE = $compiledResource
+        & cargo @buildArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Release build failed with exit code $LASTEXITCODE."
+        }
+    } finally {
+        [Environment]::SetEnvironmentVariable('INSTALL_RS_RELEASE_RESOURCE', $previousResource, 'Process')
     }
 
     $built = Get-Item -LiteralPath (Join-Path $build "$rustTarget\release\install-rs.exe")

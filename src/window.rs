@@ -587,7 +587,7 @@ unsafe extern "system" fn window_proc(
     unsafe {
         if message == win::WM_NCCREATE {
             let create = &*(lparam.0 as *const win::CREATESTRUCTW);
-            win::SetWindowLongPtrW(hwnd, win::GWLP_USERDATA, create.lpCreateParams as isize);
+            win::SetWindowLongPtrW(hwnd, win::GWLP_USERDATA, create.lpCreateParams as _);
         }
         let state =
             (win::GetWindowLongPtrW(hwnd, win::GWLP_USERDATA) as *const InstallerWindow).as_ref();
