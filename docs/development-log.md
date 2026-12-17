@@ -277,11 +277,11 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - 在 Windows 11 x64 26H2 实测两个发布包的安装、启动、卸载和 125%／200% 跨屏布局。已确认 x86 进程运行在 WOW64 下，当前用户的卸载登记在「程序和功能」中可见，卸载后保留已有文件。[WOW64](https://learn.microsoft.com/en-us/windows/win32/winprog64/running-32-bit-applications)
 - Windows 10 22H2 作为验收基线。当前机器缺少 Windows 10 x86 和 x64 测试环境，需要补齐这两种系统的实际安装、启动及卸载验证。
 
-待用户确认后进入模块 8「国际化与语言配置」。
+经用户确认，已进入模块 8「国际化与语言配置」。
 
 ## 2026-12-17 · 模块 8 · 国际化与语言配置
 
-**已完成，待用户验收。**
+**已通过用户验收。**
 
 ### 交付内容
 
