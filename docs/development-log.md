@@ -295,3 +295,12 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - 在 Windows 11 x64 实测两种架构的英文安装、目录错误提示、取消确认、示例启动和卸载，以及 125% 和 200% 跨屏布局。删除安装包旁的配置和翻译后，卸载仍使用英语并保留用户文件。
 - 在中文 Windows 上验证 `language=auto` 自动显示中文。以 `fr-FR` 验证外部翻译可替换窗口标题和按钮，缺项使用内置中文。
 - `target\distribution` 已更新 `InstallRs-0.1.0-windows-x86.exe`、`InstallRs-0.1.0-windows-x64.exe` 和各自的 SHA-256 文件，已核对架构、发布清单和哈希。Windows 10 x86 和 x64 实机验收仍待完成。
+
+## 2026-12-17 · 模块 9 · 跟随系统浅色与深色
+
+**已完成，待用户验收。**
+
+- 安装向导启动时读取 Windows 应用颜色模式。自绘标题栏、页面、按钮、复选框和进度条与目录输入框采用同一主题，读取不到设置时使用浅色。Windows 文件夹选择器和原生提示框由系统绘制。[Windows 应用颜色设置](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common#personalization---colors)
+- 运行中收到 Windows 设置消息或注册表变更通知时重绘界面，保留当前页面、路径、勾选状态及安装任务。[注册表变更通知](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regnotifychangekeyvalue)
+- x86 和 x64 各通过 22 项 Rust 测试、格式检查和 Clippy。两份单 EXE 与 SHA-256 校验文件已更新至 `target\distribution`，已核对发布清单、架构与哈希。
+- 在 Windows 11 x64 上验证两份发布包随当前系统深色启动，键盘可导航与关闭，向导可在 200% 和 125% 的显示器间移动。在隔离的主题设置下，两种架构均通过浅色启动、原窗口反复切换、目录文字保留、安装中切换后正常完成，以及完成页勾选保留。Windows 10 实机验收待完成。

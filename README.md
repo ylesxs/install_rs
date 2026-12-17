@@ -20,6 +20,10 @@ Windows 11 的 x86 兼容指在 64 位系统上运行 32 位安装包。[微软�
 
 安装期间可点击右上角关闭按钮请求取消。目录无效或目标中已有同名示例包时，向导会弹框说明原因，可更换目录后重试。
 
+## 界面主题
+
+安装向导跟随 Windows「设置 → 个性化 → 颜色」中的应用模式。启动时使用当前浅色或深色配色，运行中切换会立即更新向导页面和控件，保留正在填写的内容及安装进度。读取不到应用模式时使用浅色。Windows 文件夹选择器和原生提示框由系统绘制。[Windows 应用颜色设置](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common#personalization---colors)
+
 ## 界面语言
 
 安装器默认根据 Windows 显示语言选择翻译。可将 [配置示例](install-rs.ini.example) 保存成 EXE 同目录下的 `install-rs.ini`，并用 UTF-8 编码编辑。配置在启动安装器时读取。

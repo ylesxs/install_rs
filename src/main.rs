@@ -7,6 +7,7 @@ mod integration;
 mod layout;
 mod maintenance;
 mod paint;
+mod theme;
 mod window;
 mod wizard;
 

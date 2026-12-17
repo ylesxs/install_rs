@@ -1,13 +1,14 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::{from_mut, from_ref};
 
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetStockObject, HDC, InvalidateRect, PAINTSTRUCT, ScreenToClient,
-    SetBkColor, SetTextColor, WHITE_BRUSH,
+    BeginPaint, DC_BRUSH, EndPaint, GetStockObject, HDC, InvalidateRect, PAINTSTRUCT,
+    RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RedrawWindow, ScreenToClient, SetBkColor,
+    SetDCBrushColor, SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODT_BUTTON, WM_MOUSELEAVE};
@@ -27,6 +28,7 @@ use crate::install::{InstallError, InstallTask};
 use crate::integration::Package;
 use crate::layout::{Button, HEIGHT, Layout, TITLE_BAR_HEIGHT, WIDTH, scale};
 use crate::paint::Painter;
+use crate::theme::{Theme, ThemeWatch, WM_APP_THEME_CHANGED, color_ref};
 use crate::wizard::{Action, CompletionOptions, Outcome, Page, Wizard};
 
 const TIMER_INTERVAL_MS: u32 = 80;
@@ -50,6 +52,8 @@ pub(crate) fn run() -> Result<()> {
 
         let state = InstallerWindow {
             painter: Painter::new()?,
+            theme: Cell::new(Theme::system()),
+            theme_watch: RefCell::new(None),
             dpi: Cell::new(dpi),
             buttons: Cell::new(None),
             wizard: Cell::new(Wizard::default()),
@@ -117,6 +121,8 @@ pub(crate) fn run() -> Result<()> {
             win::SWP_NOMOVE | win::SWP_NOSIZE | win::SWP_NOACTIVATE,
         )?;
         state.buttons.set(Some(buttons));
+        state.theme_watch.replace(ThemeWatch::start(window.0).ok());
+        state.refresh_theme(window.0);
         state.show_page(window.0);
         let _ = win::ShowWindow(window.0, win::SW_SHOWNORMAL);
         win::SendMessageW(
@@ -194,6 +200,8 @@ impl Buttons {
 
 struct InstallerWindow {
     painter: Painter,
+    theme: Cell<Theme>,
+    theme_watch: RefCell<Option<ThemeWatch>>,
     dpi: Cell<u32>,
     buttons: Cell<Option<Buttons>>,
     wizard: Cell<Wizard>,
@@ -204,6 +212,21 @@ struct InstallerWindow {
 }
 
 impl InstallerWindow {
+    fn refresh_theme(&self, hwnd: HWND) {
+        let theme = Theme::system();
+        if self.theme.replace(theme) != theme {
+            // SAFETY: Invalidate the live controls on the owning UI thread, including the edit.
+            unsafe {
+                let _ = RedrawWindow(
+                    Some(hwnd),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+                );
+            }
+        }
+    }
+
     fn layout(&self, window: HWND) -> Option<Layout> {
         let mut client = RECT::default();
         // SAFETY: The installer and its focus both belong to this UI thread.
@@ -634,6 +657,14 @@ unsafe extern "system" fn window_proc(
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 return LRESULT(0);
             }
+            WM_APP_THEME_CHANGED => {
+                if let Some(watch) = state.theme_watch.borrow().as_ref() {
+                    let _ = watch.arm();
+                }
+                state.refresh_theme(hwnd);
+                return LRESULT(0);
+            }
+            win::WM_SETTINGCHANGE | win::WM_THEMECHANGED => state.refresh_theme(hwnd),
             win::WM_ERASEBKGND => return LRESULT(1),
             win::WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
@@ -642,7 +673,12 @@ unsafe extern "system" fn window_proc(
                     && let Some(layout) = state.layout(hwnd)
                 {
                     let detail = state.install_error.borrow();
-                    let _ = state.painter.page(dc, layout, detail.as_ref());
+                    let _ = state.painter.page(
+                        dc,
+                        layout,
+                        detail.as_ref(),
+                        state.theme.get().palette(),
+                    );
                 }
                 let _ = EndPaint(hwnd, &paint);
                 return LRESULT(0);
@@ -654,7 +690,13 @@ unsafe extern "system" fn window_proc(
                     && let Some(layout) = state.layout(hwnd)
                 {
                     let hovered = win::GetWindowLongPtrW(item.hwndItem, win::GWLP_USERDATA) != 0;
-                    let _ = state.painter.button(item, layout, button, hovered);
+                    let _ = state.painter.button(
+                        item,
+                        layout,
+                        button,
+                        hovered,
+                        state.theme.get().palette(),
+                    );
                     return LRESULT(1);
                 }
             }
@@ -665,9 +707,12 @@ unsafe extern "system" fn window_proc(
                     .is_some_and(|edit| edit.hwnd.0 as isize == lparam.0) =>
             {
                 let dc = HDC(wparam.0 as *mut _);
-                SetTextColor(dc, COLORREF(0x0037_2319));
-                SetBkColor(dc, COLORREF(0x00ff_ffff));
-                return LRESULT(GetStockObject(WHITE_BRUSH).0 as isize);
+                let palette = state.theme.get().palette();
+                let background = color_ref(palette.field);
+                SetTextColor(dc, color_ref(palette.text));
+                SetBkColor(dc, background);
+                SetDCBrushColor(dc, background);
+                return LRESULT(GetStockObject(DC_BRUSH).0 as isize);
             }
             win::WM_COMMAND if wparam.0 as u16 == EDIT_ID => {
                 let notification = (wparam.0 >> 16) as u32;
@@ -698,6 +743,7 @@ unsafe extern "system" fn window_proc(
                 };
             }
             win::WM_DESTROY => {
+                drop(state.theme_watch.take());
                 if let Page::Installing(installation) = state.wizard.get().page {
                     let _ = win::KillTimer(Some(hwnd), installation.timer);
                 }
