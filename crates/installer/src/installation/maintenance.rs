@@ -11,22 +11,22 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use install_rs::bundle::{Bundle, RECEIPT};
+use install_rs_bundle::{Bundle, RECEIPT};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::config::{SetupConfig, SlideshowConfig};
-use crate::directory::{Apartment, wide_path};
+use crate::config::SetupConfig;
 use crate::i18n::{self, INSTALLED_LANGUAGE, format_text, tr};
-use crate::install::{SAMPLE_IMAGE, SAMPLE_README, SAMPLE_RESOURCES};
-use crate::integration::{
+use crate::installation::directory::{Apartment, wide_path};
+use crate::installation::install::{SAMPLE_IMAGE, SAMPLE_README, SAMPLE_RESOURCES};
+use crate::installation::integration::{
     IntegrationResult, LAUNCH_ARGUMENT, PACKAGE_EXE, PACKAGE_ID, Package, REMOVE_ARGUMENT,
     UNINSTALL_KEY, shell_path, unique_id,
 };
-use crate::window;
+use crate::ui::window;
 
 const WORKER_ARGUMENT: &str = "--uninstall-worker";
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -44,8 +44,7 @@ pub(crate) fn run_if_requested(image: &Path, bundle: Option<&Bundle>) -> Option<
         if let Some(root) = directory.filter(|_| installed) {
             i18n::init_installed(root);
         } else {
-            let config =
-                bundle.map_or_else(|| SetupConfig::load(directory), SetupConfig::load_bundle);
+            let config = SetupConfig::load(bundle);
             i18n::init_setup(directory, config.language.as_deref(), bundle);
         }
     }
@@ -185,7 +184,7 @@ fn run_worker(image: &Path, root: &Path, id: &OsStr) -> IntegrationResult {
             location,
             cleanup_warning,
         }),
-        &SlideshowConfig::default(),
+        &SetupConfig::default(),
         None,
     )
     .map_err(|error| i18n::error("uninstall.open_window", error))

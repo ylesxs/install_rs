@@ -15,5 +15,6 @@ payload_dir=app
 # 安装界面配置
 language=auto
 # 图片路径相对于资源目录
+# welcome_image=images/welcome.png
 # progress_images=slides/01.png|slides/02.jpg
 progress_interval_ms=3000

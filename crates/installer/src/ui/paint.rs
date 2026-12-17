@@ -1,8 +1,7 @@
-use std::fs;
 use std::ptr::{NonNull, null, null_mut};
 use std::time::Duration;
 
-use install_rs::bundle::Bundle;
+use install_rs_bundle::Bundle;
 use windows::Win32::Foundation::{E_FAIL, RECT};
 use windows::Win32::Graphics::Gdi::{DrawFocusRect, HDC};
 use windows::Win32::Graphics::GdiPlus as gdi;
@@ -15,12 +14,12 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 use crate::WELCOME_IMAGE;
-use crate::config::SlideshowConfig;
+use crate::config::SetupConfig;
 use crate::i18n::{format_text, tr, wide};
-use crate::layout::{Button, Layout};
-use crate::slideshow::{SlideFrame, frame_at};
-use crate::theme::Palette;
-use crate::wizard::{Outcome, Page};
+use crate::ui::layout::{Button, Layout};
+use crate::ui::slideshow::{SlideFrame, frame_at};
+use crate::ui::theme::Palette;
+use crate::ui::wizard::{Outcome, Page};
 
 const ACCENT_TEXT: u32 = 0xffffffff;
 
@@ -37,19 +36,23 @@ pub(crate) struct Painter {
 }
 
 impl Painter {
-    pub(crate) fn new(slideshow: &SlideshowConfig, bundle: Option<&Bundle>) -> Result<Self> {
+    pub(crate) fn new(config: &SetupConfig, bundle: Option<&Bundle>) -> Result<Self> {
         let session = PaintSession::new()?;
-        let image = Picture::load(&WELCOME_IMAGE)?;
-        let mut slides: Vec<_> = slideshow
+        let load_picture = |path: &str| {
+            let bytes = bundle?.read_resource(path).ok().flatten()?;
+            Picture::load(&bytes).ok()
+        };
+        let image = config
+            .welcome_image
+            .as_deref()
+            .and_then(load_picture)
+            .map_or_else(|| Picture::load(&WELCOME_IMAGE), Ok)?;
+        let mut slides: Vec<_> = config
+            .slideshow
             .images
             .iter()
-            .filter_map(|path| {
-                let bytes = match bundle {
-                    Some(bundle) => bundle.read_resource(path.to_str()?).ok().flatten()?,
-                    None => fs::read(path).ok()?,
-                };
-                Picture::load(&bytes).ok()
-            })
+            .map(String::as_str)
+            .filter_map(load_picture)
             .collect();
 
         // SAFETY: Each constructor writes an owned object and the matching disposer is used.
@@ -76,7 +79,7 @@ impl Painter {
             Ok(Self {
                 image,
                 slides,
-                slide_interval: slideshow.interval,
+                slide_interval: config.slideshow.interval,
                 fade_attributes,
                 family,
                 format: text_format(gdi::StringAlignmentCenter)?,

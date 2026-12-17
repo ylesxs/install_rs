@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use install_rs::bundle::{Entry, Index, Settings, relative_path, write_footer};
+use install_rs_bundle::{Entry, Index, Settings, relative_path, write_footer};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, MoveFileW};
 use windows::core::PCWSTR;
 

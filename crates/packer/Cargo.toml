@@ -1,0 +1,10 @@
+[package]
+name = "install-rs-pack"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+install-rs-bundle.workspace = true
+windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }

@@ -6,14 +6,17 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use install_rs::bundle::{Bundle, RECEIPT};
+use install_rs_bundle::{Bundle, RECEIPT};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, MoveFileW};
 use windows::core::PCWSTR;
 
+use crate::WELCOME_IMAGE;
 use crate::i18n::{self, INSTALLED_LANGUAGE, format_text, tr};
-use crate::integration::{IntegrationResult, PACKAGE_DIR, PACKAGE_EXE, PACKAGE_ID, Package};
-use crate::receipt::Receipt;
-use crate::{WELCOME_IMAGE, directory};
+use crate::installation::directory;
+use crate::installation::integration::{
+    IntegrationResult, PACKAGE_DIR, PACKAGE_EXE, PACKAGE_ID, Package,
+};
+use crate::installation::receipt::Receipt;
 
 pub(crate) const SAMPLE_README: &str = "使用说明.txt";
 pub(crate) const SAMPLE_IMAGE: &str = r"资源\欢迎.png";

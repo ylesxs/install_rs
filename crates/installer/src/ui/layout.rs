@@ -2,7 +2,7 @@ use windows::Win32::Foundation::RECT;
 use windows::core::{HSTRING, PCWSTR};
 
 use crate::i18n::{format_text, tr, wide};
-use crate::wizard::{CompletionOption, Flow, Outcome, Page, Wizard};
+use crate::ui::wizard::{CompletionOption, Flow, Outcome, Page, Wizard};
 
 pub(crate) const WIDTH: i32 = 600;
 pub(crate) const TITLE_BAR_HEIGHT: i32 = 44;
@@ -423,7 +423,7 @@ fn checkbox_width(label: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wizard::Progress;
+    use crate::ui::wizard::Progress;
 
     fn layout(flow: Flow, dpi: u32) -> Layout {
         Layout {

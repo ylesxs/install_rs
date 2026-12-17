@@ -116,7 +116,7 @@ END
         Copy-Item -LiteralPath $compiled -Destination $compiledResource
     }
     $buildArgs = @(
-        'rustc', '--locked', '--release', '--bin', 'install-rs',
+        'rustc', '--locked', '--release', '--package', 'install-rs', '--bin', 'install-rs',
         '--target', $rustTarget, '--target-dir', $build, '--',
         '-C', 'target-feature=+crt-static'
     )

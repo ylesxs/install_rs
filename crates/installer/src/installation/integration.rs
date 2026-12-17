@@ -6,7 +6,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
-use install_rs::bundle::{LAUNCHER, MARKER};
+use install_rs_bundle::{LAUNCHER, MARKER};
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_DELETE, MoveFileW,
@@ -20,10 +20,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{Interface, PCWSTR, w};
 
-use crate::directory::{Apartment, known_folder, wide_path};
 use crate::i18n::{self, format_text, tr};
-use crate::receipt::Receipt;
-use crate::wizard::{CompletionOption, CompletionOptions};
+use crate::installation::directory::{Apartment, known_folder, wide_path};
+use crate::installation::receipt::Receipt;
+use crate::ui::wizard::{CompletionOption, CompletionOptions};
 
 const SHORTCUT_NAME: &str = "InstallRs 示例";
 pub(crate) const PACKAGE_DIR: &str = "示例包";
@@ -541,7 +541,7 @@ pub(crate) fn unique_id() -> IntegrationResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::maintenance::uninstall;
+    use crate::installation::maintenance::uninstall;
 
     struct Scratch(PathBuf);
 
@@ -583,8 +583,8 @@ mod tests {
         fs::write(package.root.join(PACKAGE_ID), &package.id).unwrap();
         fs::write(package.executable(), b"launcher").unwrap();
         for name in [
-            crate::install::SAMPLE_README,
-            crate::install::SAMPLE_IMAGE,
+            crate::installation::install::SAMPLE_README,
+            crate::installation::install::SAMPLE_IMAGE,
             i18n::INSTALLED_LANGUAGE,
         ] {
             fs::write(package.root.join(name), b"example").unwrap();

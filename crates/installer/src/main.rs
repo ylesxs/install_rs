@@ -1,25 +1,25 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod config;
-mod directory;
 mod i18n;
-mod install;
-mod integration;
-mod layout;
-mod maintenance;
-mod paint;
-mod receipt;
-mod slideshow;
-mod theme;
-mod window;
-mod wizard;
+mod installation;
+mod ui;
 
 use std::{process::ExitCode, sync::Arc};
 
-use install_rs::bundle::Bundle;
+use install_rs_bundle::Bundle;
 
-static WELCOME_IMAGE: [u8; include_bytes!("../assets/welcome.png").len()] =
-    *include_bytes!("../assets/welcome.png");
+use installation::{integration::IntegrationResult, maintenance};
+use ui::window;
+
+static WELCOME_IMAGE: [u8; include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/welcome.png"
+))
+.len()] = *include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/welcome.png"
+));
 
 fn main() -> ExitCode {
     if let Err(error) = run() {
@@ -30,7 +30,7 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn run() -> integration::IntegrationResult {
+fn run() -> IntegrationResult {
     let executable = std::env::current_exe()
         .map_err(|error| i18n::error("maintenance.locate_program", error))?;
     let bundle = Bundle::open(&executable)
@@ -40,11 +40,7 @@ fn run() -> integration::IntegrationResult {
         return result;
     }
     let directory = executable.parent();
-    let config = bundle.as_deref().map_or_else(
-        || config::SetupConfig::load(directory),
-        config::SetupConfig::load_bundle,
-    );
+    let config = config::SetupConfig::load(bundle.as_deref());
     i18n::init_setup(directory, config.language.as_deref(), bundle.as_deref());
-    window::run(None, &config.slideshow, bundle)
-        .map_err(|error| i18n::error("app.open_failed", error))
+    window::run(None, &config, bundle).map_err(|error| i18n::error("app.open_failed", error))
 }

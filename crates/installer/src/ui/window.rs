@@ -3,7 +3,7 @@ use std::ptr::{from_mut, from_ref};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use install_rs::bundle::Bundle;
+use install_rs_bundle::Bundle;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
@@ -25,24 +25,24 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging as win;
 use windows::core::{Error, HSTRING, Result, w};
 
-use crate::config::SlideshowConfig;
-use crate::directory::{self, DirectoryEdit, DirectoryError, EDIT_ID};
+use crate::config::SetupConfig;
 use crate::i18n::{self, DialogKind, show_dialog, tr};
-use crate::install::{InstallError, InstallTask};
-use crate::integration::{IntegrationResult, Package};
-use crate::layout::{Button, Layout, TITLE_BAR_HEIGHT, WIDTH, scale, window_height};
-use crate::maintenance::{Removal, RemovalTask, uninstall_title};
-use crate::paint::Painter;
-use crate::slideshow::SlideFrame;
-use crate::theme::{Theme, ThemeWatch, WM_APP_THEME_CHANGED, color_ref};
-use crate::wizard::{Action, CompletionOptions, Flow, Outcome, Page, Wizard};
+use crate::installation::directory::{self, DirectoryEdit, DirectoryError, EDIT_ID};
+use crate::installation::install::{InstallError, InstallTask};
+use crate::installation::integration::{IntegrationResult, Package};
+use crate::installation::maintenance::{Removal, RemovalTask, uninstall_title};
+use crate::ui::layout::{Button, Layout, TITLE_BAR_HEIGHT, WIDTH, scale, window_height};
+use crate::ui::paint::Painter;
+use crate::ui::slideshow::SlideFrame;
+use crate::ui::theme::{Theme, ThemeWatch, WM_APP_THEME_CHANGED, color_ref};
+use crate::ui::wizard::{Action, CompletionOptions, Flow, Outcome, Page, Wizard};
 
 const TIMER_INTERVAL_MS: u32 = 80;
 const SLIDESHOW_FRAME_INTERVAL_MS: u32 = 16;
 
 pub(crate) fn run(
     removal: Option<Removal>,
-    slideshow: &SlideshowConfig,
+    config: &SetupConfig,
     bundle: Option<Arc<Bundle>>,
 ) -> Result<()> {
     let (flow, title) = if removal.is_some() {
@@ -67,7 +67,7 @@ pub(crate) fn run(
         }
 
         let state = WizardWindow {
-            painter: Painter::new(slideshow, bundle.as_deref())?,
+            painter: Painter::new(config, bundle.as_deref())?,
             bundle,
             slideshow_start: Cell::new(None),
             slide_frame: Cell::new(None),

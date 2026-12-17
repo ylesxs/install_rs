@@ -1,1 +1,5 @@
 /target/
+node_modules/
+/packages/install-rs-pack/bin/install-rs-pack.exe
+/packages/install-rs-pack/LICENSE
+/packages/install-rs-pack/package.conf.example

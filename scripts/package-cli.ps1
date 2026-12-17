@@ -24,7 +24,7 @@ try {
             }
             [Environment]::SetEnvironmentVariable("INSTALL_RS_TEMPLATE_$($arch.ToUpperInvariant())", $file, 'Process')
         }
-        & cargo rustc --release --locked --bin install-rs-pack --target $architecture --target-dir $build -- -C target-feature=+crt-static
+        & cargo rustc --release --locked --package install-rs-pack --bin install-rs-pack --target $architecture --target-dir $build -- -C target-feature=+crt-static
         if ($LASTEXITCODE -ne 0) { throw "CLI build failed with exit code $LASTEXITCODE." }
     } finally {
         foreach ($name in $settingNames) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }

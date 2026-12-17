@@ -4,19 +4,24 @@ use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use install_rs::bundle::Bundle;
+use install_rs_bundle::{Bundle, parse_config as parse_ini};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 use windows::Win32::UI::Controls as controls;
 use windows::Win32::UI::WindowsAndMessaging as win;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::config::parse_ini;
-use crate::receipt::Receipt;
+use crate::installation::receipt::Receipt;
 
 const DEFAULT_LANGUAGE: &str = "zh-cn";
-const CHINESE: &str = include_str!("../assets/locales/zh-CN.ini");
-const ENGLISH: &str = include_str!("../assets/locales/en-US.ini");
+const CHINESE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/locales/zh-CN.ini"
+));
+const ENGLISH: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/locales/en-US.ini"
+));
 pub(crate) const INSTALLED_LANGUAGE: &str = "InstallRs.language.ini";
 
 static CURRENT: OnceLock<Language> = OnceLock::new();
@@ -254,9 +259,15 @@ pub(crate) fn snapshot() -> String {
 
 pub(crate) fn sample_readme() -> &'static [u8] {
     if current().tag.split('-').next() == Some("en") {
-        include_bytes!("../assets/sample/readme.en-US.txt")
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/sample/readme.en-US.txt"
+        ))
     } else {
-        include_bytes!("../assets/sample/使用说明.txt")
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/sample/使用说明.txt"
+        ))
     }
 }
 

@@ -23,8 +23,10 @@
 | 10 补充 · 整窗渐变与进度轮播 | 安装和卸载向导使用整窗渐变。在安装进度页读取图片列表和切换间隔，按原比例展示并淡入淡出 | 浅色和深色均使用连续背景。两张以上有效图片按配置循环播放，安装任务结束时停止。图片缺失或无法读取时仍可正常安装 |
 | 11. 命令行单文件打包 | CLI 读取资源目录及配置文件，内嵌产品文件、语言和轮播资源，输出 x86 或 x64 单文件 EXE | 把生成的 EXE 单独移到新目录即可运行。安装文件与源目录一致，卸载清理已登记的文件，保留用户添加的文件 |
 | 11 补充 · 产品信息配置 | 使用统一的配置项设置产品标识、默认路径、应用入口、版本和发布商 | 默认路径和应用入口按配置生效，Windows 显示产品信息，同一标识已有登记时保留原安装 |
+| 12. 工作区与自动发布 | 拆分 Cargo workspace 和功能目录，建立 npm workspace，配置 GitHub Actions 构建与发布 | 保留 x86 和 x64 单 EXE 打包，npm 归档可在 Windows 安装后打包，版本标签触发已验证归档的发布 |
+| 13. 安装界面插画配置 | 在打包配置中指定安装向导的主插画 | 自定义插画随 EXE 分发，进度轮播可独立配置，图片缺失或损坏时显示内置插画 |
 
-界面负责页面与交互，安装任务负责文件操作并回传进度和结果。先用单个 Cargo 工程，随功能落地再拆分对应的 Rust 模块。
+界面负责页面与交互，安装任务负责文件操作并回传进度和结果。Cargo workspace 管理安装器、共享封包库和打包 CLI，npm workspace 提供对打包 CLI 的分发入口。
 
 Windows 11 使用 64 位系统。Win11 上的 32 位兼容通过在 Windows 11 x64 上运行 x86 安装包验收。[Windows 版本与架构](https://support.microsoft.com/en-us/windows/experience/compatibility/32-bit-and-64-bit-windows-frequently-asked-questions) · [WOW64](https://learn.microsoft.com/en-us/windows/win32/winprog64/running-32-bit-applications)
 

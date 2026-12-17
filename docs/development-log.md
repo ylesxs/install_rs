@@ -341,3 +341,25 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - 默认路径可使用 Windows 环境变量，路径已包含产品子目录时直接使用该目录。省略应用入口时优先查找 `产品名.exe`，显式留空时打开安装目录。配置产品标识后，以该标识登记当前用户的卸载项，并记录版本和发布商。同名登记发生冲突时回滚本次安装，保留原有登记及文件。
 - x86 和 x64 构建各通过 31 项 Rust 测试、格式检查和 Clippy。已在 Windows 11 x64 用小写配置项实测两种架构的打包安装，核对默认路径、应用入口和卸载登记。使用同一标识尝试跨架构重复安装时，本次安装被清理，原安装及登记得以保留。两种安装包均实测卸载和用户文件保留，Windows 10 实机验收待完成。
 - 已更新 `target\distribution\install-rs-pack.exe` 和两份安装器模板，核对了架构和 SHA-256。
+
+## 2026-12-17 · 模块 12 · 工作区与自动发布
+
+**已完成本地实现与验证，待用户验收。**
+
+- Cargo workspace 包含 `crates/installer`、`crates/bundle` 和 `crates/packer`。安装器的界面、向导和绘制归入 `ui`，目录选择、安装、启动和卸载归入 `installation`。根目录 `cargo run` 默认启动安装器，两份原生发布脚本继续输出到 `target\distribution`。
+- npm workspace 提供 `install-rs-pack`。运行 `npm run pack:npm` 生成 `target\distribution\install-rs-pack-0.1.0.tgz`，归档内含 CLI、两种内嵌模板、许可和配置示例。[npm 使用及发布说明](../README.md#npm-打包与-github-自动发布)
+- GitHub Actions 构建并验证 x86、x64 和 npm 归档。与 Cargo 和 npm 版本一致的稳定版本标签触发发布，通过 npm Trusted Publishing 上传同次验证后的归档。已验证工作流语法和标签版本检查，远端运行及 npm 发布待配置。[发布工作流](../.github/workflows/release.yml)
+- x86 和 x64 各通过 31 项 Rust 测试、格式检查及 Clippy，已核对发布模板的架构、清单和 SHA-256。Windows 11 x64 上从 npm 归档离线安装 CLI，生成两种架构的独立 EXE 并验证安装、应用启动、重复安装回滚和卸载。Windows 10 实机验收待完成。
+
+## 2026-12-17 · 模块 13 · 安装界面插画配置
+
+**已完成，待用户验收。**
+
+- 新增 `welcome_image`，从打包资源目录解析 PNG 或 JPEG 路径并随安装 EXE 分发。安装首页和完成页显示主插画，进度页优先显示有效的轮播图片。自定义插画缺失或无法解码时显示内置插画。[配置示例](../package.conf.example)
+- Windows 11 x64 的 200% 缩放下验证了 x86 PNG 和 x64 JPEG 安装包。移走素材后检查了首页、完成页、进度页、轮播优先级及缺失和损坏图片的回退。示例安装器也通过了 EXE 同目录的相对图片路径验证。
+- x86 和 x64 各通过 32 项 Rust 测试、格式检查及 Clippy。已更新并校验安装器模板、原生打包 CLI 和包含新配置示例的 npm 归档。Windows 10 实机验收待完成。
+
+### 打包配置统一
+
+- 安装器的产品信息、界面语言和图片统一由打包时的 `package.conf` 提供，生成的 EXE 直接读取内嵌配置。已移除 `install-rs.ini` 读取入口、示例和当前使用说明中的相关步骤。[打包配置](../package.conf.example)
+- 已重新生成打包 CLI、x86 和 x64 模板及 npm 归档。两种架构各通过 32 项 Rust 测试及 Clippy。Windows 11 上验证了示例 EXE 的默认行为，以及通过 npm 打包器生成的两种架构的独立安装包可显示内嵌插画和界面语言，正常安装与卸载。

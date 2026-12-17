@@ -3,7 +3,7 @@ use std::io::{self, ErrorKind};
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 
-use install_rs::bundle::{Bundle, Entry, Index, RECEIPT, Settings};
+use install_rs_bundle::{Bundle, Entry, Index, RECEIPT, Settings};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 const HEADER: &[u8] = b"InstallRs receipt 1\n";

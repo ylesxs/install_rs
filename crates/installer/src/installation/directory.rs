@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{self, Component, Path, PathBuf, Prefix};
 
-use install_rs::bundle::Settings;
+use install_rs_bundle::Settings;
 use windows::Win32::Foundation::{E_UNEXPECTED, ERROR_CANCELLED, HINSTANCE, HWND, WPARAM};
 use windows::Win32::Graphics::Gdi::{self as gdi, HFONT, HGDIOBJ};
 use windows::Win32::System::Com::{
@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging as win;
 use windows::core::{Error, GUID, HRESULT, PCWSTR, PWSTR, Result, w};
 
 use crate::i18n::{tr, wide};
-use crate::layout::scale;
+use crate::ui::layout::scale;
 
 pub(crate) const EDIT_ID: u16 = 108;
 

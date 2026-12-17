@@ -12,6 +12,18 @@ InstallRs 是面向 Windows 10 和 Windows 11 的安装向导，使用 Rust、Wi
 
 Windows 11 的 x86 兼容指在 64 位系统上运行 32 位安装包。[微软架构说明](https://support.microsoft.com/en-us/windows/experience/compatibility/32-bit-and-64-bit-windows-frequently-asked-questions) · [WOW64](https://learn.microsoft.com/en-us/windows/win32/winprog64/running-32-bit-applications)
 
+## 仓库结构
+
+| 目录 | 职责 |
+| --- | --- |
+| `crates/installer` | Windows 安装器，`src/ui` 包含界面和向导状态，`src/installation` 包含路径选择、安装、Windows 集成和卸载 |
+| `crates/bundle` | 共享封包库，负责配置、资源索引和 EXE 内嵌数据读写 |
+| `crates/packer` | 命令行打包器，内含 x86 和 x64 安装器模板 |
+| `packages/install-rs-pack` | npm workspace 中的 Windows 打包器分发包 |
+| `assets` | 内置图片、示例安装文件和翻译 |
+
+根目录的 `cargo run` 默认启动安装器。运行整个工作区的验证时使用 `cargo test --workspace --locked`。
+
 ## 用 CLI 生成安装包
 
 准备资源目录和 UTF-8 的 `package.conf`。配置使用 `键=值`，可从 [打包配置示例](package.conf.example) 开始。
@@ -19,6 +31,7 @@ Windows 11 的 x86 兼容指在 64 位系统上运行 32 位安装包。[微软�
 ```text
 resources/
   app/                     应用及其依赖
+  images/                  可选的安装向导插画
   slides/                  可选的安装进度图片
   locales/                 可选的语言文件
 package.conf
@@ -28,7 +41,13 @@ package.conf
 .\target\distribution\install-rs-pack.exe --resources .\resources --config .\package.conf --output .\out\MyAppSetup.exe --arch x64
 ```
 
-`--arch` 默认为 `x64`，可指定 `x86`。命令生成 `MyAppSetup.exe`，发布时只需分发生成的 EXE。`package.conf` 和资源目录只在打包时读取。
+`--arch` 默认为 `x64`，可指定 `x86`。CLI 将 `package.conf` 中的设置和资源嵌入 `MyAppSetup.exe`，发布时只需分发生成的 EXE。
+
+npm 发布后也可以在 Windows 上用 Node.js 18 或更新版本运行同一个命令。npm 包自带原生 CLI 和两种模板。
+
+```powershell
+npx install-rs-pack --resources .\resources --config .\package.conf --output .\out\MyAppSetup.exe --arch x64
+```
 
 配置键使用以下小写写法。
 
@@ -43,6 +62,7 @@ package.conf
 | `product_publisher` | Windows 卸载列表显示的发布商，可留空 |
 | `payload_dir` | 相对于资源目录的应用子目录，默认 `.` 表示整个资源目录。设为 `app` 时只安装该目录的内容 |
 | `language` | 界面语言。默认 `auto`，也可用 `zh-CN`、`en-US` 或内嵌的其他语言 |
+| `welcome_image` | 安装向导主插画，路径相对于资源目录。可使用 PNG 或 JPEG，缺省时显示内置插画 |
 | `progress_images` | 相对于资源目录的轮播图片路径，用 `\|` 分隔 |
 | `progress_interval_ms` | 两张进度图片的切换间隔，默认 3000 毫秒 |
 
@@ -64,7 +84,7 @@ package.conf
 
 ## 界面语言
 
-安装器默认根据 Windows 显示语言选择翻译。打包时在 `package.conf` 中设置 `language`，并将自定义翻译放在资源目录的 `locales` 下。调试内置示例时，可把 [示例调试配置](install-rs.ini.example) 保存为 EXE 同目录下的 `install-rs.ini`。
+安装器默认根据 Windows 显示语言选择翻译。打包时在 `package.conf` 中设置 `language`，并将自定义翻译放在资源目录的 `locales` 下。
 
 ```ini
 language=en-US
@@ -74,16 +94,18 @@ language=en-US
 
 安装时会保存使用的翻译，卸载时沿用该版本。Windows 文件夹选择器的系统导航使用 Windows 显示语言，向导会设置其标题和确认按钮。
 
-## 安装进度图片轮播
+## 安装插画与进度轮播
 
-在打包配置中填写图片列表和切换间隔。列表用 `|` 分隔，可混用 PNG 和 JPEG，路径从资源目录解析。调试内置示例时可在 `install-rs.ini` 中填写同样的键，图片相对示例 EXE 所在目录解析。
+把自定义插画放在 `resources/images/welcome.png`，并在 `package.conf` 中设置 `welcome_image=images/welcome.png`。打包后，安装首页和完成页使用内嵌的插画。图片缺失或无法读取时显示内置插画。
+
+在 `package.conf` 中填写图片列表和切换间隔。列表用 `|` 分隔，可混用 PNG 和 JPEG，路径从资源目录解析。
 
 ```ini
 progress_images=slides/01.png|slides/02.jpg
 progress_interval_ms=3000
 ```
 
-间隔单位为毫秒，默认 3000。进度页按列表顺序循环，保留图片的原始比例，切换时淡出当前图并淡入下一张。无法读取的图片会跳过，一张有效图片会静态展示，没有有效图片时使用内置插画。离开安装进度页时停止轮播。
+间隔单位为毫秒，默认 3000。进度页按列表顺序循环，保留图片的原始比例，切换时淡出当前图并淡入下一张。无法读取的图片会跳过，一张有效图片会静态展示。没有有效轮播图片时显示安装向导的主插画。离开安装进度页时停止轮播。
 
 ## 开发与打包
 
@@ -116,11 +138,30 @@ rustup target add i686-pc-windows-msvc
 
 脚本在 `target\distribution` 下生成 `install-rs-pack.exe` 和 SHA-256 校验文件。CLI 内含两种安装器模板，可复制到其他目录单独使用。
 
+## npm 打包与 GitHub 自动发布
+
+生成原生 CLI 后，在仓库根目录生成 npm 归档。以当前版本为例，产物路径是 `target\distribution\install-rs-pack-0.1.0.tgz`。
+
+```powershell
+npm ci
+npm run pack:npm
+npm install -g .\target\distribution\install-rs-pack-0.1.0.tgz
+install-rs-pack --help
+```
+
+推送到 `main`、提交拉取请求或手动运行时，工作流验证 Windows x86、x64 构建。工作流从实际生成的 npm 归档安装打包器并分别生成两种架构的安装包，同次运行的产物保存在 GitHub Actions 的 `install-rs-distribution` 中。[发布工作流](.github/workflows/release.yml)
+
+首次启用时，在 npm 上为 `install-rs-pack` 配置 GitHub Trusted Publisher，填写仓库所有者 `ylesxs`、仓库名 `install_rs` 和工作流文件名 `release.yml`，并允许直接执行 `npm publish`。如果包尚未在 npm 创建，由包所有者先用验证过的 `.tgz` 完成首发，再为后续版本设置可信发布。[npm 可信发布文档](https://docs.npmjs.com/trusted-publishers/)
+
+发布后续版本时，同步更新根 `Cargo.toml` 的工作区版本和 `packages/install-rs-pack/package.json` 的版本，更新两份锁文件并提交。推送同版本的 `vMAJOR.MINOR.PATCH` 标签后，发布任务会校验并上传该次 Windows 构建验证过的 `.tgz`。
+
 ## 验证状态
 
-x86 和 x64 构建各通过 31 项 Rust 测试及 Clippy 检查。在 Windows 11 x64 上用 CLI 生成两种架构的单文件包，移走打包输入后验证了内嵌翻译和进度图片、安装文件哈希、默认路径、应用入口和产品信息登记。重复使用同一产品标识时验证了安装回滚，卸载时验证了用户文件保留。
+x86 和 x64 构建各通过 32 项 Rust 测试及 Clippy 检查。在 Windows 11 x64 上用 CLI 生成两种架构的单文件包，移走打包输入后验证了内嵌翻译、主插画和进度图片、安装文件哈希、默认路径、应用入口和产品信息登记。重复使用同一产品标识时验证了安装回滚，卸载时验证了用户文件保留。
 
-示例安装包已通过 125% 和 200% 跨屏布局、浅深色渐变、进度轮播、自动选择中文和翻译缺项回退验证。Windows 10 x86 与 x64 实机验收、干净系统验收和实际登录触发自启动仍待验证。
+已在 Windows 11 x64 从 npm 归档离线安装打包器，并通过其命令打包、安装和卸载 x86 与 x64 应用。GitHub 托管运行及 npm 发布待配置后验证。
+
+示例安装包已通过 125% 和 200% 跨屏布局、浅深色渐变、自动选择中文和翻译缺项回退验证。Windows 10 x86 与 x64 实机验收、干净系统验收和实际登录触发自启动仍待验证。
 
 - [开发计划](docs/development-plan.md)
 - [开发记录](docs/development-log.md)
