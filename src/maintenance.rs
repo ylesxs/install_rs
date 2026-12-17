@@ -6,22 +6,25 @@ use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{IDYES, SW_SHOWNORMAL};
-use windows::core::{PCWSTR, w};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::directory::{Apartment, wide_path};
-use crate::i18n::{self, DialogKind, INSTALLED_LANGUAGE, format_text, show_dialog, tr};
+use crate::i18n::{self, INSTALLED_LANGUAGE, format_text, tr};
 use crate::install::{SAMPLE_IMAGE, SAMPLE_README, SAMPLE_RESOURCES};
 use crate::integration::{
     IntegrationResult, LAUNCH_ARGUMENT, PACKAGE_EXE, PACKAGE_ID, Package, REMOVE_ARGUMENT,
     UNINSTALL_KEY, shell_path, unique_id,
 };
+use crate::window;
 
 const WORKER_ARGUMENT: &str = "--uninstall-worker";
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -54,7 +57,7 @@ pub(crate) fn run_if_requested() -> Option<IntegrationResult> {
                     let id = args.next().ok_or_else(|| tr("maintenance.missing_id"))?;
                     run_worker(&image, Path::new(&root), &id)
                 }
-                Some(REMOVE_ARGUMENT) => ask_to_uninstall(&image),
+                Some(REMOVE_ARGUMENT) => open_uninstaller(&image),
                 Some(LAUNCH_ARGUMENT) | None if installed => open_sample(&image),
                 _ => Err(tr("maintenance.unknown_argument").to_owned()),
             }),
@@ -98,18 +101,9 @@ fn open_sample(image: &Path) -> IntegrationResult {
     }
 }
 
-fn ask_to_uninstall(image: &Path) -> IntegrationResult {
+fn open_uninstaller(image: &Path) -> IntegrationResult {
     let package = installed_package(image)?;
     package.registration(UNINSTALL_KEY)?;
-    let message = format!(
-        "{}\n\n{}",
-        tr("uninstall.confirm"),
-        shell_path(&package.root).display()
-    );
-    let answer = show_dialog(None, &message, &uninstall_title(), DialogKind::Confirm);
-    if answer != IDYES {
-        return Ok(());
-    }
 
     let temp = std::env::temp_dir()
         .canonicalize()
@@ -132,7 +126,7 @@ fn ask_to_uninstall(image: &Path) -> IntegrationResult {
     Ok(())
 }
 
-fn uninstall_title() -> String {
+pub(crate) fn uninstall_title() -> String {
     format_text("uninstall.title", &[("product", &tr("app.display_name"))])
 }
 
@@ -165,30 +159,102 @@ fn run_worker(image: &Path, root: &Path, id: &OsStr) -> IntegrationResult {
         return Err(tr("uninstall.invalid_worker").to_owned());
     }
 
-    let cleanup = delete_worker_on_exit(&image);
     i18n::init_installed(root);
+    let cleanup_warning = delete_worker_on_exit(&image).err().map(|error| {
+        HSTRING::from(format!(
+            "{}\n{}",
+            i18n::error("uninstall.worker_cleanup", error),
+            shell_path(&image).display()
+        ))
+    });
     let package = Package::read(root)?;
     if package.id != id {
         return Err(tr("uninstall.id_mismatch").to_owned());
     }
-    uninstall(&package, UNINSTALL_KEY, &image)?;
-    let message = match cleanup {
-        Ok(()) => tr("uninstall.done").to_owned(),
-        Err(error) => format!(
-            "{}\n{}\n{}",
-            tr("uninstall.done"),
-            i18n::error("uninstall.worker_cleanup", error),
-            image.display()
-        ),
-    };
-    show_dialog(None, &message, &uninstall_title(), DialogKind::Information);
-    Ok(())
+    let location = HSTRING::from(shell_path(&package.root).to_string_lossy().as_ref());
+    window::run(Some(Removal {
+        package,
+        image,
+        location,
+        cleanup_warning,
+    }))
+    .map_err(|error| i18n::error("uninstall.open_window", error))
 }
 
-pub(crate) fn uninstall(package: &Package, parent_key: &str, helper: &Path) -> IntegrationResult {
+pub(crate) struct Removal {
+    package: Package,
+    image: PathBuf,
+    pub(crate) location: HSTRING,
+    pub(crate) cleanup_warning: Option<HSTRING>,
+}
+
+impl Removal {
+    pub(crate) fn start(&self) -> IntegrationResult<RemovalTask> {
+        let root = self.package.root.clone();
+        let id = self.package.id.clone();
+        let helper = self.image.clone();
+        let progress = Arc::new(AtomicU8::new(0));
+        let report = Arc::clone(&progress);
+        let thread = thread::Builder::new()
+            .name("uninstaller".to_owned())
+            .spawn(move || {
+                let package = Package::read(&root)?;
+                if package.id != id {
+                    return Err(tr("uninstall.id_mismatch").to_owned());
+                }
+                uninstall(&package, UNINSTALL_KEY, &helper, |percent| {
+                    report.store(percent, Ordering::Relaxed);
+                })
+            })
+            .map_err(|error| i18n::error("uninstall.start", error))?;
+        Ok(RemovalTask {
+            progress,
+            thread: Some(thread),
+        })
+    }
+}
+
+pub(crate) struct RemovalTask {
+    progress: Arc<AtomicU8>,
+    thread: Option<JoinHandle<IntegrationResult>>,
+}
+
+impl RemovalTask {
+    pub(crate) fn progress(&self) -> u8 {
+        self.progress.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn result(&mut self) -> Option<IntegrationResult> {
+        if self.thread.as_ref()?.is_finished() {
+            return Some(
+                self.thread
+                    .take()?
+                    .join()
+                    .unwrap_or_else(|_| Err(tr("uninstall.interrupted").to_owned())),
+            );
+        }
+        None
+    }
+}
+
+impl Drop for RemovalTask {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+pub(crate) fn uninstall(
+    package: &Package,
+    parent_key: &str,
+    helper: &Path,
+    mut report: impl FnMut(u8),
+) -> IntegrationResult {
     let lock = package.lock()?;
     let key = package.registration(parent_key)?;
     package.remove_links(&key)?;
+    report(25);
 
     let resources = package.root.join(SAMPLE_RESOURCES);
     let owns_resources = match resources.symlink_metadata() {
@@ -203,10 +269,12 @@ pub(crate) fn uninstall(package: &Package, parent_key: &str, helper: &Path) -> I
         remove_sample_file(&package.root.join(SAMPLE_IMAGE))?;
         remove_empty(&resources)?;
     }
+    report(50);
 
     // The installed process starts this helper and exits. Allow a short interval for its image
     // handles to close before removing the installed executable.
     remove_launcher(&package.executable())?;
+    report(75);
     drop(key);
     if let Err(error) = unregister_with_language(package, parent_key) {
         return match copy_new(helper, &package.executable()) {
@@ -219,7 +287,9 @@ pub(crate) fn uninstall(package: &Package, parent_key: &str, helper: &Path) -> I
     }
     drop(lock);
     remove_sample_file(&package.root.join(PACKAGE_ID))?;
-    remove_empty(&package.root)
+    remove_empty(&package.root)?;
+    report(100);
+    Ok(())
 }
 
 fn unregister_with_language(package: &Package, parent_key: &str) -> IntegrationResult {

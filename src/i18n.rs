@@ -222,7 +222,6 @@ pub(crate) fn sample_readme() -> &'static [u8] {
 
 #[derive(Clone, Copy)]
 pub(crate) enum DialogKind {
-    Information,
     Warning,
     Error,
     Confirm,
@@ -237,10 +236,6 @@ pub(crate) fn show_dialog(
     let message = HSTRING::from(text);
     let title = HSTRING::from(title);
     let (icon, fallback_style) = match kind {
-        DialogKind::Information => (
-            controls::TD_INFORMATION_ICON,
-            win::MB_OK | win::MB_ICONINFORMATION,
-        ),
         DialogKind::Warning => (controls::TD_WARNING_ICON, win::MB_OK | win::MB_ICONWARNING),
         DialogKind::Error => (controls::TD_ERROR_ICON, win::MB_OK | win::MB_ICONERROR),
         DialogKind::Confirm => (
@@ -339,12 +334,12 @@ mod tests {
 
     #[test]
     fn snapshot_keeps_configured_translations_and_fills_missing_messages() {
-        let saved = "\u{feff}language=fr-FR\npage.welcome=Bienvenue\nbutton.next=\n";
+        let saved = "\u{feff}language=fr-FR\npage.welcome=Bienvenue\nbutton.install=\n";
         let language = Language::from_snapshot(saved);
         let restored = Language::from_snapshot(&language.snapshot());
         assert_eq!(restored.tag, "fr-fr");
         assert_eq!(restored.messages["page.welcome"].text, "Bienvenue");
-        assert_eq!(restored.messages["button.next"].text, "下一步");
+        assert_eq!(restored.messages["button.install"].text, "开始安装");
     }
 
     #[test]

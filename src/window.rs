@@ -23,17 +23,23 @@ use windows::Win32::UI::WindowsAndMessaging as win;
 use windows::core::{Error, HSTRING, Result, w};
 
 use crate::directory::{self, DirectoryEdit, DirectoryError, EDIT_ID};
-use crate::i18n::{self, DialogKind, show_dialog, tr, wide};
+use crate::i18n::{self, DialogKind, show_dialog, tr};
 use crate::install::{InstallError, InstallTask};
-use crate::integration::Package;
-use crate::layout::{Button, HEIGHT, Layout, TITLE_BAR_HEIGHT, WIDTH, scale};
+use crate::integration::{IntegrationResult, Package};
+use crate::layout::{Button, Layout, TITLE_BAR_HEIGHT, WIDTH, scale, window_height};
+use crate::maintenance::{Removal, RemovalTask, uninstall_title};
 use crate::paint::Painter;
 use crate::theme::{Theme, ThemeWatch, WM_APP_THEME_CHANGED, color_ref};
-use crate::wizard::{Action, CompletionOptions, Outcome, Page, Wizard};
+use crate::wizard::{Action, CompletionOptions, Flow, Outcome, Page, Wizard};
 
 const TIMER_INTERVAL_MS: u32 = 80;
 
-pub(crate) fn run() -> Result<()> {
+pub(crate) fn run(removal: Option<Removal>) -> Result<()> {
+    let (flow, title) = if removal.is_some() {
+        (Flow::Uninstall, HSTRING::from(uninstall_title()))
+    } else {
+        (Flow::Install, HSTRING::from(tr("app.title")))
+    };
     // SAFETY: Window registration, creation, and message dispatch occur on this UI thread.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -50,17 +56,18 @@ pub(crate) fn run() -> Result<()> {
             return Err(Error::from_thread());
         }
 
-        let state = InstallerWindow {
+        let state = WizardWindow {
             painter: Painter::new()?,
             theme: Cell::new(Theme::system()),
             theme_watch: RefCell::new(None),
             dpi: Cell::new(dpi),
             buttons: Cell::new(None),
-            wizard: Cell::new(Wizard::default()),
+            wizard: Cell::new(Wizard::new(flow)),
             package: RefCell::new(None),
+            removal,
             directory: OnceCell::new(),
             task: RefCell::new(None),
-            install_error: RefCell::new(None),
+            detail: RefCell::new(None),
         };
         let mut work_area = RECT::default();
         win::SystemParametersInfoW(
@@ -70,12 +77,12 @@ pub(crate) fn run() -> Result<()> {
             win::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
         )?;
         let width = scale(WIDTH, dpi);
-        let height = scale(HEIGHT, dpi);
+        let height = scale(window_height(flow), dpi);
         // Declared after the state so window destruction always happens first.
         let window = NativeWindow(win::CreateWindowExW(
             win::WS_EX_APPWINDOW,
             class.lpszClassName,
-            wide("app.title"),
+            &title,
             win::WS_CAPTION | win::WS_SYSMENU | win::WS_MINIMIZEBOX | win::WS_CLIPCHILDREN,
             work_area.left + (work_area.right - work_area.left - width) / 2,
             work_area.top + (work_area.bottom - work_area.top - height) / 2,
@@ -108,18 +115,19 @@ pub(crate) fn run() -> Result<()> {
         );
 
         let buttons = Buttons::new(window.0, instance)?;
-        let directory = DirectoryEdit::new(window.0, instance, dpi)?;
-        let directory_hwnd = directory.hwnd;
-        let _ = state.directory.set(directory);
-        win::SetWindowPos(
-            directory_hwnd,
-            Some(buttons.get(Button::CaptionClose)),
-            0,
-            0,
-            0,
-            0,
-            win::SWP_NOMOVE | win::SWP_NOSIZE | win::SWP_NOACTIVATE,
-        )?;
+        if flow == Flow::Install {
+            let directory = DirectoryEdit::new(window.0, instance, dpi)?;
+            win::SetWindowPos(
+                directory.hwnd,
+                Some(buttons.get(Button::CaptionClose)),
+                0,
+                0,
+                0,
+                0,
+                win::SWP_NOMOVE | win::SWP_NOSIZE | win::SWP_NOACTIVATE,
+            )?;
+            let _ = state.directory.set(directory);
+        }
         state.buttons.set(Some(buttons));
         state.theme_watch.replace(ThemeWatch::start(window.0).ok());
         state.refresh_theme(window.0);
@@ -198,7 +206,29 @@ impl Buttons {
     }
 }
 
-struct InstallerWindow {
+enum Task {
+    Install(InstallTask),
+    Uninstall(RemovalTask),
+}
+
+enum WorkResult {
+    Install(std::result::Result<Package, InstallError>),
+    Uninstall(IntegrationResult),
+}
+
+impl Task {
+    fn poll(&mut self) -> Option<(u8, Option<WorkResult>)> {
+        match self {
+            Self::Install(task) if task.is_paused() => None,
+            Self::Install(task) => Some((task.progress(), task.result().map(WorkResult::Install))),
+            Self::Uninstall(task) => {
+                Some((task.progress(), task.result().map(WorkResult::Uninstall)))
+            }
+        }
+    }
+}
+
+struct WizardWindow {
     painter: Painter,
     theme: Cell<Theme>,
     theme_watch: RefCell<Option<ThemeWatch>>,
@@ -206,12 +236,13 @@ struct InstallerWindow {
     buttons: Cell<Option<Buttons>>,
     wizard: Cell<Wizard>,
     package: RefCell<Option<Package>>,
+    removal: Option<Removal>,
     directory: OnceCell<DirectoryEdit>,
-    task: RefCell<Option<InstallTask>>,
-    install_error: RefCell<Option<HSTRING>>,
+    task: RefCell<Option<Task>>,
+    detail: RefCell<Option<HSTRING>>,
 }
 
-impl InstallerWindow {
+impl WizardWindow {
     fn refresh_theme(&self, hwnd: HWND) {
         let theme = Theme::system();
         if self.theme.replace(theme) != theme {
@@ -289,7 +320,7 @@ impl InstallerWindow {
                 }
             }
             if let Some(edit) = self.directory.get() {
-                let command = if wizard.page == Page::Options {
+                let command = if wizard.shows_directory() {
                     win::SW_SHOWNA
                 } else {
                     win::SW_HIDE
@@ -306,46 +337,47 @@ impl InstallerWindow {
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, false);
             if win::GetForegroundWindow() == hwnd {
-                if matches!(self.wizard.get().page, Page::Installing(_)) {
+                if matches!(self.wizard.get().page, Page::Progress(_)) {
                     let _ = SetFocus(Some(hwnd));
                 } else {
-                    self.focus_primary();
+                    self.focus_action();
                 }
             }
         }
     }
 
-    fn focus_primary(&self) {
-        if Button::Primary.label(self.wizard.get().page).is_some()
+    fn focus_action(&self) {
+        if let Some(button) = Button::preferred(self.wizard.get())
             && let Some(buttons) = self.buttons.get()
         {
-            // SAFETY: The primary button is a visible child on this UI thread.
-            let _ = unsafe { SetFocus(Some(buttons.get(Button::Primary))) };
+            // SAFETY: The preferred action is a visible child on this UI thread.
+            let _ = unsafe { SetFocus(Some(buttons.get(button))) };
         }
     }
 
     fn click(&self, hwnd: HWND, button: Button) {
         let mut wizard = self.wizard.get();
+        if button.label(wizard).is_none() {
+            return;
+        }
         let action = match button {
             Button::Minimize => {
                 // SAFETY: The welcome window is owned by the current UI thread.
                 let _ = unsafe { win::ShowWindow(hwnd, win::SW_MINIMIZE) };
                 return;
             }
-            Button::CaptionClose if matches!(wizard.page, Page::Installing(_)) => {
+            Button::CaptionClose if matches!(wizard.page, Page::Progress(_)) => {
                 self.confirm_cancel(hwnd);
                 return;
             }
             Button::CaptionClose => Action::Close,
-            Button::Primary if wizard.page == Page::Options && !self.validate_directory(hwnd) => {
+            Button::Primary if wizard.shows_directory() && !self.validate_directory(hwnd) => {
                 return;
             }
             Button::Primary => wizard.primary(),
             Button::Secondary => wizard.secondary(),
             Button::Browse => {
-                if wizard.page == Page::Options {
-                    self.browse_directory(hwnd);
-                }
+                self.browse_directory(hwnd);
                 return;
             }
             Button::CreateShortcut | Button::StartWithWindows => {
@@ -379,7 +411,7 @@ impl InstallerWindow {
             return;
         };
         let result = directory::browse(hwnd, &edit.path());
-        if self.wizard.get().page != Page::Options {
+        if !self.wizard.get().shows_directory() {
             return;
         }
         let error = match result {
@@ -409,7 +441,9 @@ impl InstallerWindow {
     }
 
     fn confirm_cancel(&self, hwnd: HWND) {
-        if !self.task.borrow().as_ref().is_some_and(InstallTask::pause) {
+        let paused =
+            matches!(self.task.borrow().as_ref(), Some(Task::Install(task)) if task.pause());
+        if !paused {
             return;
         }
 
@@ -420,7 +454,7 @@ impl InstallerWindow {
             DialogKind::Confirm,
         ) == win::IDYES;
 
-        if let Some(task) = self.task.borrow().as_ref() {
+        if let Some(Task::Install(task)) = self.task.borrow().as_ref() {
             task.answer_cancel(confirmed);
         }
         if confirmed {
@@ -433,19 +467,16 @@ impl InstallerWindow {
 
     fn tick(&self, hwnd: HWND, timer: usize) {
         let mut wizard = self.wizard.get();
-        if !matches!(wizard.page, Page::Installing(installation) if installation.timer == timer) {
+        if !matches!(wizard.page, Page::Progress(progress) if progress.timer == timer) {
             return;
         }
-        let (result, progress) = {
-            let mut current = self.task.borrow_mut();
-            let Some(task) = current.as_mut().filter(|task| !task.is_paused()) else {
-                return;
-            };
-            (task.result(), task.progress())
+        let status = self.task.borrow_mut().as_mut().and_then(Task::poll);
+        let Some((progress, result)) = status else {
+            return;
         };
         if let Some(result) = result {
             self.task.replace(None);
-            self.installation_finished(hwnd, timer, result);
+            self.operation_finished(hwnd, timer, result);
             return;
         }
         let action = wizard.update_progress(timer, progress);
@@ -453,28 +484,31 @@ impl InstallerWindow {
         self.apply(hwnd, action);
     }
 
-    fn installation_finished(
-        &self,
-        hwnd: HWND,
-        timer: usize,
-        result: std::result::Result<Package, InstallError>,
-    ) {
+    fn operation_finished(&self, hwnd: HWND, timer: usize, result: WorkResult) {
         let mut wizard = self.wizard.get();
         let (action, directory_message) = match result {
-            Ok(package) => {
+            WorkResult::Install(Ok(package)) => {
                 self.package.replace(Some(package));
-                (wizard.installation_finished(timer, Outcome::Success), None)
+                (wizard.operation_finished(timer, Outcome::Success), None)
             }
-            Err(InstallError::Cancelled) => (
-                wizard.installation_finished(timer, Outcome::Cancelled),
-                None,
-            ),
-            Err(InstallError::Directory(message)) => {
+            WorkResult::Install(Err(InstallError::Cancelled)) => {
+                (wizard.operation_finished(timer, Outcome::Cancelled), None)
+            }
+            WorkResult::Install(Err(InstallError::Directory(message))) => {
                 (wizard.directory_failed(timer), Some(message))
             }
-            Err(InstallError::Failed(message)) => {
-                self.install_error.replace(Some(HSTRING::from(message)));
-                (wizard.installation_finished(timer, Outcome::Failure), None)
+            WorkResult::Install(Err(InstallError::Failed(message)))
+            | WorkResult::Uninstall(Err(message)) => {
+                self.detail.replace(Some(HSTRING::from(message)));
+                (wizard.operation_finished(timer, Outcome::Failure), None)
+            }
+            WorkResult::Uninstall(Ok(())) => {
+                self.detail.replace(
+                    self.removal
+                        .as_ref()
+                        .and_then(|removal| removal.cleanup_warning.clone()),
+                );
+                (wizard.operation_finished(timer, Outcome::Success), None)
             }
         };
         self.wizard.set(wizard);
@@ -484,20 +518,21 @@ impl InstallerWindow {
         }
     }
 
-    fn start_installation(
-        &self,
-        hwnd: HWND,
-        timer: usize,
-    ) -> std::result::Result<InstallTask, String> {
+    fn start_operation(&self, hwnd: HWND, timer: usize) -> IntegrationResult<Task> {
+        // SAFETY: The progress timer belongs to the wizard window on this thread.
+        if unsafe { win::SetTimer(Some(hwnd), timer, TIMER_INTERVAL_MS, None) } == 0 {
+            return Err(tr("window.start_progress").to_owned());
+        }
+        if let Some(removal) = &self.removal {
+            return removal.start().map(Task::Uninstall);
+        }
         let edit = self
             .directory
             .get()
             .ok_or_else(|| tr("window.read_directory"))?;
-        // SAFETY: The progress timer belongs to the installer window on this thread.
-        if unsafe { win::SetTimer(Some(hwnd), timer, TIMER_INTERVAL_MS, None) } == 0 {
-            return Err(tr("window.start_progress").to_owned());
-        }
-        InstallTask::start(edit.path()).map_err(|error| i18n::error("window.start_task", error))
+        InstallTask::start(edit.path())
+            .map(Task::Install)
+            .map_err(|error| i18n::error("window.start_task", error))
     }
 
     fn finish_installation(&self, hwnd: HWND, options: CompletionOptions) {
@@ -512,7 +547,7 @@ impl InstallerWindow {
             show_dialog(
                 Some(hwnd),
                 &message,
-                tr("page.options"),
+                tr("page.success"),
                 DialogKind::Warning,
             );
             return;
@@ -543,20 +578,21 @@ impl InstallerWindow {
                     }
                     return;
                 }
-                Action::StartInstallation(timer) => {
-                    self.install_error.replace(None);
+                Action::Start(timer) => {
+                    self.detail.replace(None);
                     self.package.replace(None);
                     self.show_page(hwnd);
-                    match self.start_installation(hwnd, timer) {
+                    match self.start_operation(hwnd, timer) {
                         Ok(task) => {
                             self.task.replace(Some(task));
                         }
                         Err(message) => {
-                            self.installation_finished(
-                                hwnd,
-                                timer,
-                                Err(InstallError::Failed(message)),
-                            );
+                            let result = if self.removal.is_some() {
+                                WorkResult::Uninstall(Err(message))
+                            } else {
+                                WorkResult::Install(Err(InstallError::Failed(message)))
+                            };
+                            self.operation_finished(hwnd, timer, result);
                         }
                     }
                     return;
@@ -606,7 +642,7 @@ unsafe extern "system" fn window_proc(
             win::SetWindowLongPtrW(hwnd, win::GWLP_USERDATA, create.lpCreateParams as _);
         }
         let state =
-            (win::GetWindowLongPtrW(hwnd, win::GWLP_USERDATA) as *const InstallerWindow).as_ref();
+            (win::GetWindowLongPtrW(hwnd, win::GWLP_USERDATA) as *const WizardWindow).as_ref();
         let Some(state) = state else {
             return win::DefWindowProcW(hwnd, message, wparam, lparam);
         };
@@ -614,7 +650,7 @@ unsafe extern "system" fn window_proc(
             win::WM_NCCALCSIZE => return LRESULT(0),
             win::WM_NCACTIVATE => return win::DefWindowProcW(hwnd, message, wparam, LPARAM(-1)),
             win::WM_SETFOCUS => {
-                state.focus_primary();
+                state.focus_action();
                 return LRESULT(0);
             }
             win::WM_NCHITTEST => {
@@ -672,11 +708,12 @@ unsafe extern "system" fn window_proc(
                 if !dc.is_invalid()
                     && let Some(layout) = state.layout(hwnd)
                 {
-                    let detail = state.install_error.borrow();
+                    let detail = state.detail.borrow();
                     let _ = state.painter.page(
                         dc,
                         layout,
                         detail.as_ref(),
+                        state.removal.as_ref().map(|removal| &removal.location),
                         state.theme.get().palette(),
                     );
                 }
@@ -731,21 +768,21 @@ unsafe extern "system" fn window_proc(
                 state.tick(hwnd, wparam.0);
                 return LRESULT(0);
             }
-            win::WM_CLOSE if matches!(state.wizard.get().page, Page::Installing(_)) => {
-                state.confirm_cancel(hwnd);
+            win::WM_CLOSE if matches!(state.wizard.get().page, Page::Progress(_)) => {
+                if state.wizard.get().flow == Flow::Install {
+                    state.confirm_cancel(hwnd);
+                }
                 return LRESULT(0);
             }
             win::DM_GETDEFID => {
-                return if Button::Primary.label(state.wizard.get().page).is_some() {
-                    LRESULT(((win::DC_HASDEFID << 16) | Button::Primary as u32) as isize)
-                } else {
-                    LRESULT(0)
-                };
+                return LRESULT(Button::preferred(state.wizard.get()).map_or(0, |button| {
+                    ((win::DC_HASDEFID << 16) | button as u32) as isize
+                }));
             }
             win::WM_DESTROY => {
                 drop(state.theme_watch.take());
-                if let Page::Installing(installation) = state.wizard.get().page {
-                    let _ = win::KillTimer(Some(hwnd), installation.timer);
+                if let Page::Progress(progress) = state.wizard.get().page {
+                    let _ = win::KillTimer(Some(hwnd), progress.timer);
                 }
                 win::PostQuitMessage(0);
                 return LRESULT(0);

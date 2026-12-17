@@ -20,7 +20,7 @@ fn main() -> ExitCode {
     let result = maintenance::run_if_requested().unwrap_or_else(|| {
         let executable = std::env::current_exe().ok();
         i18n::init_setup(executable.as_deref().and_then(Path::parent));
-        window::run().map_err(|error| i18n::error("app.open_failed", error))
+        window::run(None).map_err(|error| i18n::error("app.open_failed", error))
     });
     if let Err(error) = result {
         i18n::show_dialog(None, &error, i18n::tr("app.title"), i18n::DialogKind::Error);

@@ -25,6 +25,7 @@ pub(crate) struct Painter {
     family: Resource<gdi::GpFontFamily>,
     format: Resource<gdi::GpStringFormat>,
     left_format: Resource<gdi::GpStringFormat>,
+    right_format: Resource<gdi::GpStringFormat>,
     _stream: IStream,
     _session: PaintSession,
 }
@@ -54,6 +55,7 @@ impl Painter {
                 family,
                 format: text_format(gdi::StringAlignmentCenter)?,
                 left_format: text_format(gdi::StringAlignmentNear)?,
+                right_format: text_format(gdi::StringAlignmentFar)?,
                 _stream: stream,
                 _session: session,
             })
@@ -64,23 +66,22 @@ impl Painter {
         &self,
         dc: HDC,
         layout: Layout,
-        install_error: Option<&HSTRING>,
+        detail_override: Option<&HSTRING>,
+        location: Option<&HSTRING>,
         palette: &Palette,
     ) -> Result<()> {
         let page = layout.wizard.page;
-        let copy = page.text();
+        let copy = layout.wizard.text();
         let failed = page == Page::Result(Outcome::Failure);
-        let (image_size, image_top, title_top, detail_top) = match page {
-            Page::Welcome => (176, 69, 245, 293),
-            Page::Options => (72, 53, 126, 0),
-            Page::Installing(_) => (128, 81, 212, 257),
-            Page::Result(Outcome::Success) => (126, 54, 184, 229),
-            Page::Result(Outcome::Failure) => (150, 64, 226, 267),
-            Page::Result(_) => (150, 64, 226, 275),
+        let content = layout.content();
+        let format = if content.centered {
+            &self.format
+        } else {
+            &self.left_format
         };
         with_canvas(dc, layout.client, |canvas| {
-            canvas.background(layout.client, 0, layout.client.bottom, palette.background)?;
-            let image = layout.centered(image_size, image_top, image_size);
+            canvas.window_surface(layout.client, 0, layout, palette)?;
+            let image = content.image;
             // SAFETY: The canvas and embedded image both have live GDI+ handles.
             unsafe {
                 check(gdi::GdipDrawImageRectI(
@@ -92,39 +93,50 @@ impl Painter {
                     image.bottom - image.top,
                 ))?;
             }
-            self.text(
+            self.draw_text(
                 canvas,
                 copy.title,
-                layout.centered(500, title_top, 40),
-                layout.px(29),
-                gdi::FontStyleBold,
+                content.title,
+                (
+                    layout.px(if content.centered { 29 } else { 26 }),
+                    gdi::FontStyleBold,
+                ),
                 if failed {
                     palette.error_text
                 } else {
                     palette.text
                 },
+                format,
             )?;
-            let detail = if failed {
-                install_error
-                    .map(|text| PCWSTR(text.as_ptr()))
-                    .or(copy.detail)
-            } else {
-                copy.detail
-            };
-            if let Some(detail) = detail {
-                self.text(
+            if let Some(detail) = detail_override
+                .map(|text| PCWSTR(text.as_ptr()))
+                .or(copy.detail)
+            {
+                self.draw_text(
                     canvas,
                     detail,
-                    layout.centered(500, detail_top, if failed { 58 } else { 22 }),
-                    layout.px(14),
-                    gdi::FontStyleRegular,
+                    content.detail,
+                    (layout.px(14), gdi::FontStyleRegular),
                     palette.detail_text,
+                    format,
                 )?;
             }
+            if let (Some(location), Some(area)) = (location, content.location) {
+                self.draw_text(
+                    canvas,
+                    PCWSTR(location.as_ptr()),
+                    area,
+                    (layout.px(13), gdi::FontStyleRegular),
+                    palette.detail_text,
+                    &self.left_format,
+                )?;
+            }
+            if layout.wizard.shows_directory() {
+                self.directory_field(canvas, layout, palette)?;
+            }
             match page {
-                Page::Options => self.directory_field(canvas, layout, palette),
-                Page::Installing(installation) => {
-                    self.progress(canvas, layout, installation.percent, palette)
+                Page::Progress(progress) => {
+                    self.progress(canvas, layout, progress.percent, palette)
                 }
                 _ => Ok(()),
             }
@@ -132,7 +144,6 @@ impl Painter {
     }
 
     fn directory_field(&self, canvas: &Canvas, layout: Layout, palette: &Palette) -> Result<()> {
-        let row = layout.directory_row();
         let frame = layout.directory_frame();
         let outline = if layout.directory_focused {
             palette.field_focus
@@ -155,11 +166,7 @@ impl Painter {
         self.draw_text(
             canvas,
             wide("directory.label"),
-            RECT {
-                top: layout.px(179),
-                bottom: layout.px(201),
-                ..row
-            },
+            layout.directory_label(),
             (layout.px(14), gdi::FontStyleBold),
             palette.text,
             &self.left_format,
@@ -186,13 +193,13 @@ impl Painter {
             canvas.rounded_rect(fill, radius.min(width / 2), palette.progress_fill)?;
         }
         let percent_text = HSTRING::from(format!("{percent}%"));
-        self.text(
+        self.draw_text(
             canvas,
             PCWSTR(percent_text.as_ptr()),
             layout.progress_label(),
-            layout.px(14),
-            gdi::FontStyleBold,
+            (layout.px(14), gdi::FontStyleBold),
             palette.progress_fill,
+            &self.right_format,
         )
     }
 
@@ -204,50 +211,29 @@ impl Painter {
         hovered: bool,
         palette: &Palette,
     ) -> Result<()> {
-        let Some(label) = button.label(layout.wizard.page) else {
+        let Some(label) = button.label(layout.wizard) else {
             return Ok(());
         };
         let area = item.rcItem;
         let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
         with_canvas(item.hDC, area, |canvas| {
-            canvas.background(
-                area,
-                layout.button(button).top,
-                layout.client.bottom,
-                palette.background,
-            )?;
+            canvas.window_surface(area, layout.button(button).top, layout, palette)?;
             match button {
-                Button::Primary => {
-                    let color = match (pressed, hovered) {
-                        (true, _) => palette.accent_pressed,
-                        (false, true) => palette.accent_hover,
-                        _ => palette.accent,
-                    };
-                    canvas.rounded_rect(area, layout.px(9), color)?;
-                    self.text(
-                        canvas,
-                        label,
-                        area,
-                        layout.px(14),
-                        gdi::FontStyleBold,
-                        ACCENT_TEXT,
-                    )
-                }
-                Button::Secondary | Button::Browse => {
-                    let color = if pressed || hovered {
-                        palette.secondary_active
+                Button::Primary | Button::Secondary | Button::Browse => {
+                    let (fill, text) = if Button::preferred(layout.wizard) == Some(button) {
+                        let accent = match (pressed, hovered) {
+                            (true, _) => palette.accent_pressed,
+                            (false, true) => palette.accent_hover,
+                            _ => palette.accent,
+                        };
+                        (accent, ACCENT_TEXT)
+                    } else if pressed || hovered {
+                        (palette.secondary_active, palette.control_text)
                     } else {
-                        palette.secondary
+                        (palette.secondary, palette.control_text)
                     };
-                    canvas.rounded_rect(area, layout.px(9), color)?;
-                    self.text(
-                        canvas,
-                        label,
-                        area,
-                        layout.px(14),
-                        gdi::FontStyleBold,
-                        palette.control_text,
-                    )
+                    canvas.rounded_rect(area, layout.px(9), fill)?;
+                    self.text(canvas, label, area, layout.px(14), gdi::FontStyleBold, text)
                 }
                 Button::CreateShortcut | Button::StartWithWindows => self.checkbox(
                     canvas,
@@ -418,6 +404,10 @@ fn text_format(alignment: gdi::StringAlignment) -> Result<Resource<gdi::GpString
             format.ptr(),
             gdi::StringAlignmentCenter,
         ))?;
+        check(gdi::GdipSetStringFormatTrimming(
+            format.ptr(),
+            gdi::StringTrimmingEllipsisCharacter,
+        ))?;
         Ok(format)
     }
 }
@@ -470,6 +460,10 @@ fn with_canvas(dc: HDC, area: RECT, draw: impl FnOnce(&Canvas) -> Result<()>) ->
         })
         .and_then(|graphics| {
             let canvas = Canvas(graphics);
+            check(gdi::GdipSetSmoothingMode(
+                canvas.0.ptr(),
+                gdi::SmoothingModeAntiAlias,
+            ))?;
             check(gdi::GdipSetInterpolationMode(
                 canvas.0.ptr(),
                 gdi::InterpolationModeHighQualityBicubic,
@@ -488,6 +482,64 @@ fn with_canvas(dc: HDC, area: RECT, draw: impl FnOnce(&Canvas) -> Result<()>) ->
 }
 
 impl Canvas {
+    fn window_surface(
+        &self,
+        area: RECT,
+        window_y: i32,
+        layout: Layout,
+        palette: &Palette,
+    ) -> Result<()> {
+        let split = area.top + layout.footer_top() - window_y;
+        let upper = RECT {
+            bottom: area.bottom.min(split),
+            ..area
+        };
+        if upper.top < upper.bottom {
+            self.background(upper, window_y, layout.client.bottom, palette.background)?;
+        }
+        let lower = RECT {
+            top: area.top.max(split),
+            ..area
+        };
+        if lower.top < lower.bottom {
+            self.solid_rect(lower, palette.panel)?;
+        }
+        if (area.top..area.bottom).contains(&split) {
+            self.solid_rect(
+                RECT {
+                    top: split,
+                    bottom: split + 1,
+                    ..area
+                },
+                palette.panel_border,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn solid_rect(&self, area: RECT, color: u32) -> Result<()> {
+        let brush = solid_brush(color)?;
+        // SAFETY: The canvas and brush are both live during the fill.
+        unsafe {
+            check(gdi::GdipSetSmoothingMode(
+                self.0.ptr(),
+                gdi::SmoothingModeNone,
+            ))?;
+            check(gdi::GdipFillRectangleI(
+                self.0.ptr(),
+                brush.ptr(),
+                area.left,
+                area.top,
+                area.right - area.left,
+                area.bottom - area.top,
+            ))?;
+            check(gdi::GdipSetSmoothingMode(
+                self.0.ptr(),
+                gdi::SmoothingModeAntiAlias,
+            ))
+        }
+    }
+
     fn background(
         &self,
         area: RECT,

@@ -1,3 +1,10 @@
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Flow {
+    #[default]
+    Install,
+    Uninstall,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Success,
@@ -27,7 +34,7 @@ impl CompletionOptions {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Installation {
+pub(crate) struct Progress {
     pub(crate) timer: usize,
     pub(crate) percent: u8,
     pub(crate) cancelling: bool,
@@ -36,9 +43,8 @@ pub(crate) struct Installation {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Page {
     #[default]
-    Welcome,
-    Options,
-    Installing(Installation),
+    Ready,
+    Progress(Progress),
     Result(Outcome),
 }
 
@@ -46,7 +52,7 @@ pub(crate) enum Page {
 pub(crate) enum Action {
     None,
     ShowPage,
-    StartInstallation(usize),
+    Start(usize),
     StopTimer(usize),
     RepaintProgress,
     Finish(CompletionOptions),
@@ -55,45 +61,57 @@ pub(crate) enum Action {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Wizard {
+    pub(crate) flow: Flow,
     pub(crate) page: Page,
     pub(crate) completion: CompletionOptions,
     last_timer: usize,
 }
 
 impl Wizard {
+    pub(crate) fn new(flow: Flow) -> Self {
+        Self {
+            flow,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn shows_directory(self) -> bool {
+        self.flow == Flow::Install && self.page == Page::Ready
+    }
+
     pub(crate) fn primary(&mut self) -> Action {
         match self.page {
-            Page::Welcome | Page::Result(Outcome::Failure | Outcome::Cancelled) => {
-                self.page = Page::Options;
+            Page::Result(Outcome::Failure | Outcome::Cancelled) => {
+                self.page = Page::Ready;
                 Action::ShowPage
             }
-            Page::Options => {
+            Page::Ready => {
                 self.last_timer = self.last_timer.wrapping_add(1).max(1);
-                self.page = Page::Installing(Installation {
+                self.page = Page::Progress(Progress {
                     timer: self.last_timer,
                     percent: 0,
                     cancelling: false,
                 });
-                Action::StartInstallation(self.last_timer)
+                Action::Start(self.last_timer)
             }
-            Page::Installing(_) => Action::None,
-            Page::Result(Outcome::Success) => Action::Finish(self.completion),
+            Page::Progress(_) => Action::None,
+            Page::Result(Outcome::Success) if self.flow == Flow::Install => {
+                Action::Finish(self.completion)
+            }
+            Page::Result(Outcome::Success) => Action::Close,
         }
     }
 
-    pub(crate) fn secondary(&mut self) -> Action {
+    pub(crate) fn secondary(self) -> Action {
         match self.page {
-            Page::Options => {
-                self.page = Page::Welcome;
-                Action::ShowPage
-            }
+            Page::Ready if self.flow == Flow::Uninstall => Action::Close,
             Page::Result(Outcome::Failure | Outcome::Cancelled) => Action::Close,
             _ => Action::None,
         }
     }
 
     pub(crate) fn toggle_completion(&mut self, option: CompletionOption) -> bool {
-        if self.page != Page::Result(Outcome::Success) {
+        if self.flow != Flow::Install || self.page != Page::Result(Outcome::Success) {
             return false;
         }
         let checked = match option {
@@ -104,16 +122,16 @@ impl Wizard {
         true
     }
 
-    pub(crate) fn installation_finished(&mut self, timer: usize, outcome: Outcome) -> Action {
-        self.end_installation(timer, Page::Result(outcome))
+    pub(crate) fn operation_finished(&mut self, timer: usize, outcome: Outcome) -> Action {
+        self.end_operation(timer, Page::Result(outcome))
     }
 
     pub(crate) fn directory_failed(&mut self, timer: usize) -> Action {
-        self.end_installation(timer, Page::Options)
+        self.end_operation(timer, Page::Ready)
     }
 
-    fn end_installation(&mut self, timer: usize, page: Page) -> Action {
-        if matches!(self.page, Page::Installing(installation) if installation.timer == timer) {
+    fn end_operation(&mut self, timer: usize, page: Page) -> Action {
+        if matches!(self.page, Page::Progress(progress) if progress.timer == timer) {
             self.page = page;
             Action::StopTimer(timer)
         } else {
@@ -122,25 +140,24 @@ impl Wizard {
     }
 
     pub(crate) fn cancelling(&mut self) -> Action {
-        let Page::Installing(mut installation) = self.page else {
+        let Page::Progress(mut progress) = self.page else {
             return Action::None;
         };
-        installation.cancelling = true;
-        self.page = Page::Installing(installation);
+        progress.cancelling = true;
+        self.page = Page::Progress(progress);
         Action::ShowPage
     }
 
     pub(crate) fn update_progress(&mut self, timer: usize, percent: u8) -> Action {
-        let Page::Installing(mut installation) = self.page else {
+        let Page::Progress(mut progress) = self.page else {
             return Action::None;
         };
         // KillTimer can leave messages from an earlier attempt in the queue.
-        if installation.timer != timer || installation.cancelling || percent <= installation.percent
-        {
+        if progress.timer != timer || progress.cancelling || percent <= progress.percent {
             return Action::None;
         }
-        installation.percent = percent;
-        self.page = Page::Installing(installation);
+        progress.percent = percent;
+        self.page = Page::Progress(progress);
         Action::RepaintProgress
     }
 }
@@ -150,27 +167,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn options_can_return_to_welcome() {
-        let mut wizard = Wizard::default();
-        assert_eq!(wizard.primary(), Action::ShowPage);
-        assert_eq!(wizard.secondary(), Action::ShowPage);
-        assert_eq!(wizard.page, Page::Welcome);
+    fn uninstall_can_be_declined_and_finishes_without_installation_choices() {
+        let mut wizard = Wizard::new(Flow::Uninstall);
+        assert!(!wizard.shows_directory());
+        assert_eq!(wizard.secondary(), Action::Close);
+        assert_eq!(wizard.page, Page::Ready);
+        assert_eq!(wizard.primary(), Action::Start(1));
+        assert_eq!(
+            wizard.operation_finished(1, Outcome::Success),
+            Action::StopTimer(1)
+        );
+        assert!(!wizard.toggle_completion(CompletionOption::Shortcut));
+        assert_eq!(wizard.primary(), Action::Close);
     }
 
     #[test]
     fn successful_installation_reports_progress_and_finishes() {
         let mut wizard = Wizard::default();
-        wizard.primary();
-        assert_eq!(wizard.primary(), Action::StartInstallation(1));
+        assert_eq!(wizard.primary(), Action::Start(1));
 
         assert_eq!(wizard.update_progress(1, 50), Action::RepaintProgress);
         assert!(matches!(
             wizard.page,
-            Page::Installing(Installation { percent: 50, .. })
+            Page::Progress(Progress { percent: 50, .. })
         ));
 
         assert_eq!(
-            wizard.installation_finished(1, Outcome::Success),
+            wizard.operation_finished(1, Outcome::Success),
             Action::StopTimer(1)
         );
         assert_eq!(wizard.page, Page::Result(Outcome::Success));
@@ -185,9 +208,8 @@ mod tests {
         let mut wizard = Wizard::default();
         assert!(!wizard.toggle_completion(CompletionOption::Shortcut));
         let _ = wizard.primary();
-        let _ = wizard.primary();
         assert!(!wizard.toggle_completion(CompletionOption::Startup));
-        let _ = wizard.installation_finished(1, Outcome::Success);
+        let _ = wizard.operation_finished(1, Outcome::Success);
 
         assert_eq!(wizard.completion, CompletionOptions::default());
         assert!(wizard.toggle_completion(CompletionOption::Shortcut));
@@ -204,62 +226,56 @@ mod tests {
     }
 
     #[test]
-    fn failed_installation_returns_to_options_for_another_attempt() {
+    fn failed_installation_returns_to_the_install_screen_for_another_attempt() {
         let mut wizard = Wizard::default();
-        wizard.primary();
-        assert_eq!(wizard.primary(), Action::StartInstallation(1));
+        assert_eq!(wizard.primary(), Action::Start(1));
 
         assert_eq!(
-            wizard.installation_finished(1, Outcome::Failure),
+            wizard.operation_finished(1, Outcome::Failure),
             Action::StopTimer(1)
         );
         assert_eq!(wizard.page, Page::Result(Outcome::Failure));
         assert_eq!(wizard.primary(), Action::ShowPage);
-        assert_eq!(wizard.primary(), Action::StartInstallation(2));
+        assert_eq!(wizard.primary(), Action::Start(2));
     }
 
     #[test]
-    fn directory_failure_returns_directly_to_options_for_retry() {
+    fn directory_failure_returns_directly_to_the_install_screen_for_retry() {
         let mut wizard = Wizard::default();
-        wizard.primary();
-        assert_eq!(wizard.primary(), Action::StartInstallation(1));
+        assert_eq!(wizard.primary(), Action::Start(1));
         assert_eq!(wizard.directory_failed(1), Action::StopTimer(1));
-        assert_eq!(wizard.page, Page::Options);
-        assert_eq!(wizard.primary(), Action::StartInstallation(2));
+        assert_eq!(wizard.page, Page::Ready);
+        assert_eq!(wizard.primary(), Action::Start(2));
         assert_eq!(wizard.directory_failed(1), Action::None);
     }
 
     #[test]
     fn messages_from_cancelled_installation_cannot_advance_a_retry() {
         let mut wizard = Wizard::default();
-        wizard.primary();
-        assert_eq!(wizard.primary(), Action::StartInstallation(1));
+        assert_eq!(wizard.primary(), Action::Start(1));
         assert_eq!(wizard.primary(), Action::None);
         assert_eq!(wizard.cancelling(), Action::ShowPage);
         assert_eq!(wizard.update_progress(1, 99), Action::None);
         assert!(matches!(
             wizard.page,
-            Page::Installing(Installation {
+            Page::Progress(Progress {
                 cancelling: true,
                 ..
             })
         ));
         assert_eq!(
-            wizard.installation_finished(1, Outcome::Cancelled),
+            wizard.operation_finished(1, Outcome::Cancelled),
             Action::StopTimer(1)
         );
         assert_eq!(wizard.page, Page::Result(Outcome::Cancelled));
 
         wizard.primary();
-        assert_eq!(wizard.primary(), Action::StartInstallation(2));
+        assert_eq!(wizard.primary(), Action::Start(2));
         assert_eq!(wizard.update_progress(1, 99), Action::None);
-        assert_eq!(
-            wizard.installation_finished(1, Outcome::Success),
-            Action::None
-        );
+        assert_eq!(wizard.operation_finished(1, Outcome::Success), Action::None);
         assert!(matches!(
             wizard.page,
-            Page::Installing(Installation {
+            Page::Progress(Progress {
                 timer: 2,
                 percent: 0,
                 ..

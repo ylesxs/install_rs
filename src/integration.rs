@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -75,11 +75,18 @@ impl Package {
     pub(crate) fn lock(&self) -> IntegrationResult<File> {
         let marker = self.root.join(PACKAGE_ID);
         marker_is_valid(&marker)?;
-        OpenOptions::new()
+        let mut file = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_DELETE.0)
             .open(marker)
-            .map_err(|error| i18n::error("package.lock", error))
+            .map_err(|error| i18n::error("package.lock", error))?;
+        let mut id = [0; 32];
+        file.read_exact(&mut id)
+            .map_err(|error| i18n::error("package.read_id", error))?;
+        if id.as_slice() != self.id.as_bytes() {
+            return Err(tr("package.invalid_id").to_owned());
+        }
+        Ok(file)
     }
 
     pub(crate) fn register(&self) -> IntegrationResult {
@@ -606,14 +613,19 @@ mod tests {
             .share_mode(0)
             .open(&language)
             .unwrap();
-        let error = uninstall(&package, "Software", &helper).unwrap_err();
+        let error = uninstall(&package, "Software", &helper, |_| {}).unwrap_err();
         assert!(error.contains(i18n::INSTALLED_LANGUAGE), "{error}");
         assert!(package.registration("Software").is_ok());
         assert_eq!(fs::read(package.executable()).unwrap(), b"launcher");
         drop(held_language);
         assert_eq!(fs::read(language).unwrap(), b"example");
 
-        uninstall(&package, "Software", &helper).unwrap();
+        let mut progress = Vec::new();
+        uninstall(&package, "Software", &helper, |percent| {
+            progress.push(percent)
+        })
+        .unwrap();
+        assert_eq!(progress, [25, 50, 75, 100]);
         assert!(!desktop_link.exists() && !startup_link.exists());
         assert!(package.registration("Software").is_err());
         assert_eq!(fs::read(extra).unwrap(), b"keep");
