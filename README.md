@@ -8,13 +8,36 @@ InstallRs 使用 Rust、Win32 和 GDI+ 构建 Windows 安装向导。打包 CLI 
 
 以下为 Windows 11 深色模式下的 x64 安装包实拍。点击图片可查看原图。
 
-<p align="center">
-  <a href="docs/screenshots/install-welcome.png"><img src="docs/screenshots/install-welcome.png" width="720" alt="安装首页，可输入或浏览目标目录，然后开始安装"></a>
-</p>
-
-| 安装进度 | 安装完成 |
-| --- | --- |
-| <a href="docs/screenshots/install-progress.png"><img src="docs/screenshots/install-progress.png" width="360" alt="安装中，窗口底部显示安装进度和百分比"></a> | <a href="docs/screenshots/install-complete.png"><img src="docs/screenshots/install-complete.png" width="360" alt="安装完成，可选择创建快捷方式和开机自启动"></a> |
+<table>
+  <tr>
+    <td align="center">
+      <a href="docs/screenshots/install-welcome.png"><img src="docs/screenshots/install-welcome.png" width="280" alt="安装首页，可输入或浏览目标目录"></a>
+      <br><strong>安装首页</strong>
+    </td>
+    <td align="center">
+      <a href="docs/screenshots/install-progress.png"><img src="docs/screenshots/install-progress.png" width="280" alt="正在安装，窗口底部显示进度和百分比"></a>
+      <br><strong>安装进度</strong>
+    </td>
+    <td align="center">
+      <a href="docs/screenshots/install-complete.png"><img src="docs/screenshots/install-complete.png" width="280" alt="安装完成，可选择创建快捷方式和开机自启动"></a>
+      <br><strong>安装完成</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <a href="docs/screenshots/uninstall-confirm.png"><img src="docs/screenshots/uninstall-confirm.png" width="280" alt="卸载确认，显示待卸载的应用和目录"></a>
+      <br><strong>卸载确认</strong>
+    </td>
+    <td align="center">
+      <a href="docs/screenshots/uninstall-progress.png"><img src="docs/screenshots/uninstall-progress.png" width="280" alt="正在卸载，窗口底部显示进度和百分比"></a>
+      <br><strong>卸载进度</strong>
+    </td>
+    <td align="center">
+      <a href="docs/screenshots/uninstall-complete.png"><img src="docs/screenshots/uninstall-complete.png" width="280" alt="卸载完成，可关闭卸载向导"></a>
+      <br><strong>卸载完成</strong>
+    </td>
+  </tr>
+</table>
 
 ## 系统与安装包
 
