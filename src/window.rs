@@ -129,7 +129,8 @@ pub(crate) fn run(
 
         let buttons = Buttons::new(window.0, instance)?;
         if flow == Flow::Install {
-            let directory = DirectoryEdit::new(window.0, instance, dpi)?;
+            let settings = state.bundle.as_ref().map(|bundle| &bundle.settings);
+            let directory = DirectoryEdit::new(window.0, instance, dpi, settings)?;
             win::SetWindowPos(
                 directory.hwnd,
                 Some(buttons.get(Button::CaptionClose)),

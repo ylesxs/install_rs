@@ -38,7 +38,7 @@ pub(crate) type IntegrationResult<T = ()> = Result<T, String>;
 pub(crate) struct Package {
     pub(crate) root: PathBuf,
     pub(crate) id: String,
-    pub(crate) receipt: Option<Receipt>,
+    pub(crate) receipt: Option<Box<Receipt>>,
 }
 
 impl Package {
@@ -74,7 +74,11 @@ impl Package {
         if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(tr("package.invalid_id").to_owned());
         }
-        Ok(Self { root, id, receipt })
+        Ok(Self {
+            root,
+            id,
+            receipt: receipt.map(Box::new),
+        })
     }
 
     pub(crate) fn executable(&self) -> PathBuf {
@@ -136,18 +140,27 @@ impl Package {
         command.push(shell_path(&self.executable()));
         command.push("\" ");
         command.push(REMOVE_ARGUMENT);
-        let result = key
-            .set(w!("DisplayName"), OsStr::new(tr("app.display_name")))
-            .and_then(|()| key.set(w!("DisplayVersion"), OsStr::new(env!("CARGO_PKG_VERSION"))))
-            .and_then(|()| key.set(w!("InstallLocation"), shell_path(&self.root).as_os_str()))
-            .and_then(|()| key.set(w!("UninstallString"), &command))
-            .and_then(|()| {
-                if self.receipt.is_some() {
-                    key.set(w!("InstallRsReceipt"), OsStr::new("1"))
-                } else {
-                    Ok(())
+        let settings = self.receipt.as_ref().map(|receipt| &receipt.settings);
+        let product = settings.map_or_else(|| tr("app.display_name"), |s| s.product_name.as_str());
+        let version = settings
+            .and_then(|settings| settings.product_version.as_deref())
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
+        let result = (|| {
+            key.set(w!("DisplayName"), OsStr::new(product))?;
+            key.set(w!("DisplayVersion"), OsStr::new(version))?;
+            key.set(w!("InstallLocation"), shell_path(&self.root).as_os_str())?;
+            key.set(w!("UninstallString"), &command)?;
+            if let Some(settings) = settings {
+                key.set(w!("InstallRsReceipt"), OsStr::new("1"))?;
+                if settings.app_guid.is_some() {
+                    key.set(w!("InstallRsId"), OsStr::new(&self.id))?;
                 }
-            });
+                if let Some(publisher) = &settings.product_publisher {
+                    key.set(w!("Publisher"), OsStr::new(publisher))?;
+                }
+            }
+            Ok(())
+        })();
         drop(key);
         if let Err(error) = result {
             return match self.unregister_at(parent) {
@@ -167,7 +180,15 @@ impl Package {
     }
 
     fn key_path(&self, parent: &str) -> String {
-        format!(r"{parent}\InstallRs.Sample.{}", self.id)
+        if let Some(guid) = self.app_guid() {
+            format!(r"{parent}\{guid}")
+        } else {
+            format!(r"{parent}\InstallRs.Sample.{}", self.id)
+        }
+    }
+
+    fn app_guid(&self) -> Option<&str> {
+        self.receipt.as_ref()?.settings.app_guid.as_deref()
     }
 
     pub(crate) fn registration(&self, parent: &str) -> IntegrationResult<Registration> {
@@ -192,6 +213,11 @@ impl Package {
         }
         if key.get(w!("InstallRsReceipt"))?.is_some() != self.receipt.is_some() {
             return Err(tr("package.invalid_receipt").to_owned());
+        }
+        if self.app_guid().is_some()
+            && key.get(w!("InstallRsId"))?.as_deref() != Some(OsStr::new(&self.id))
+        {
+            return Err(tr("registry.installation_mismatch").to_owned());
         }
         Ok(key)
     }

@@ -108,45 +108,75 @@ impl Index {
     }
 }
 
+#[derive(Clone)]
 pub struct Settings {
     pub product_name: String,
+    pub app_guid: Option<String>,
     pub install_folder: String,
+    pub default_install_path: Option<String>,
+    pub product_version: Option<String>,
+    pub product_publisher: Option<String>,
     pub payload_dir: Option<String>,
     pub app_exe: Option<String>,
+    infer_app_exe: bool,
 }
 
 impl Settings {
     pub fn parse(config: &str) -> io::Result<Self> {
-        let mut entries = parse_config(config);
-        let product_name = entries
-            .remove("product_name")
-            .unwrap_or_else(|| "InstallRs App".to_owned());
-        let install_folder = entries.remove("install_folder").unwrap_or_else(|| {
-            if valid_component(&product_name) {
-                product_name.clone()
-            } else {
-                "InstallRsApp".to_owned()
-            }
-        });
+        let entries: BTreeMap<_, _> = config_entries(config).collect();
+        let value = |key: &str| entries.get(key).copied().filter(|value| !value.is_empty());
+        let product_name = value("product_name").unwrap_or("InstallRs App").to_owned();
+        let app_guid = value("app_guid");
+        if let Some(key) = app_guid
+            && (key.contains(|character: char| character.is_control() || "\\/".contains(character))
+                || key.encode_utf16().count() > 255)
+        {
+            return Err(invalid(
+                "app_guid must be a single Windows registry key name",
+            ));
+        }
+        let install_folder = value("install_folder")
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if valid_component(&product_name) {
+                    product_name.clone()
+                } else {
+                    "InstallRsApp".to_owned()
+                }
+            });
         if !valid_component(&install_folder) {
             return Err(invalid(
                 "install_folder must be a single valid Windows folder name",
             ));
         }
-        let payload_dir = entries
-            .get("payload_dir")
-            .filter(|path| path.as_str() != ".")
-            .map(|path| relative_path(path))
+        let default_install_path = value("default_install_path");
+        if let Some(path) = default_install_path
+            && !Path::new(path).is_absolute()
+            && !starts_with_environment_variable(path)
+        {
+            return Err(invalid(
+                "default_install_path must be an absolute Windows path or start with %VARIABLE%",
+            ));
+        }
+        let payload_dir = value("payload_dir")
+            .filter(|path| *path != ".")
+            .map(relative_path)
             .transpose()?;
-        let app_exe = entries
-            .get("app_exe")
-            .map(|path| relative_path(path))
+        let executable = entries.get("app_exe").copied();
+        let app_exe = executable
+            .filter(|path| !path.is_empty())
+            .map(relative_path)
             .transpose()?;
         Ok(Self {
             product_name,
+            app_guid: app_guid.map(str::to_owned),
             install_folder,
+            default_install_path: default_install_path.map(str::to_owned),
+            product_version: value("product_version").map(str::to_owned),
+            product_publisher: value("product_publisher").map(str::to_owned),
             payload_dir,
             app_exe,
+            infer_app_exe: executable.is_none(),
         })
     }
 
@@ -171,14 +201,17 @@ impl Settings {
                 )));
             }
         }
-
-        if let Some(executable) = &self.app_exe {
-            let actual = self
-                .payload(index)
-                .find(|(entry, path)| !entry.directory && path.eq_ignore_ascii_case(executable))
+        let find_executable = |name: &str| {
+            self.payload(index)
+                .find(|(entry, path)| !entry.directory && path.eq_ignore_ascii_case(name))
                 .map(|(_, path)| path.to_owned())
+        };
+        if let Some(executable) = &self.app_exe {
+            let actual = find_executable(executable)
                 .ok_or_else(|| invalid(format!("app_exe '{executable}' is not in the payload")))?;
             self.app_exe = Some(actual);
+        } else if self.infer_app_exe {
+            self.app_exe = find_executable(&format!("{}.exe", self.product_name));
         }
         Ok(())
     }
@@ -269,6 +302,13 @@ fn read_bytes(mut source: impl Read, length: u64) -> io::Result<Vec<u8>> {
 }
 
 pub fn parse_config(input: &str) -> BTreeMap<String, String> {
+    config_entries(input)
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+}
+
+fn config_entries(input: &str) -> impl Iterator<Item = (&str, &str)> {
     input
         .trim_start_matches('\u{feff}')
         .lines()
@@ -277,12 +317,19 @@ pub fn parse_config(input: &str) -> BTreeMap<String, String> {
         .filter_map(|line| {
             let (key, value) = line.split_once('=')?;
             let (key, value) = (key.trim(), value.trim());
-            if key.is_empty() || value.is_empty() || value.contains('\0') {
+            if key.is_empty() || value.contains('\0') {
                 return None;
             }
-            Some((key.to_owned(), value.to_owned()))
+            Some((key, value))
         })
-        .collect()
+}
+
+fn starts_with_environment_variable(path: &str) -> bool {
+    path.strip_prefix('%')
+        .and_then(|path| path.split_once('%'))
+        .is_some_and(|(variable, suffix)| {
+            !variable.is_empty() && (suffix.is_empty() || suffix.starts_with(['\\', '/']))
+        })
 }
 
 pub fn relative_path(input: &str) -> io::Result<String> {
@@ -371,6 +418,54 @@ fn write_text(output: &mut Vec<u8>, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn product_settings_use_documented_keys() {
+        let settings = Settings::parse(
+            "product_name=Example App\napp_guid={F5C52367-6159-49F6-B83F-7D5A70CF6F7F}\n\
+             install_folder=Example Tools\ndefault_install_path=%LOCALAPPDATA%\\Programs\n\
+             app_exe=bin\\App.exe\nproduct_version=2.5.0.0\nproduct_publisher=Example Co.\n\
+             PRODUCT_NAME=Ignored",
+        )
+        .unwrap();
+
+        assert_eq!(settings.product_name, "Example App");
+        assert_eq!(
+            settings.app_guid.as_deref(),
+            Some("{F5C52367-6159-49F6-B83F-7D5A70CF6F7F}")
+        );
+        assert_eq!(settings.install_folder, "Example Tools");
+        assert_eq!(
+            settings.default_install_path.as_deref(),
+            Some(r"%LOCALAPPDATA%\Programs")
+        );
+        assert_eq!(settings.app_exe.as_deref(), Some("bin/App.exe"));
+        assert_eq!(settings.product_version.as_deref(), Some("2.5.0.0"));
+        assert_eq!(settings.product_publisher.as_deref(), Some("Example Co."));
+        let defaults = Settings::parse("NAME=Ignored\nEXE_NAME=Ignored.exe").unwrap();
+        assert_eq!(defaults.product_name, "InstallRs App");
+        assert_eq!(defaults.app_exe, None);
+        assert!(Settings::parse(r"app_guid=parent\child").is_err());
+        assert!(Settings::parse(r"default_install_path=relative\folder").is_err());
+    }
+
+    #[test]
+    fn application_entry_uses_the_product_filename_only_when_omitted() {
+        let index = Index {
+            config: String::new(),
+            entries: vec![Entry::new("Example App.EXE".to_owned(), false, 0)],
+        };
+        let mut automatic = Settings::parse("product_name=Example App").unwrap();
+        automatic.check(&index).unwrap();
+        assert_eq!(automatic.app_exe.as_deref(), Some("Example App.EXE"));
+
+        let mut disabled = Settings::parse("product_name=Example App\napp_exe=").unwrap();
+        disabled.check(&index).unwrap();
+        assert_eq!(disabled.app_exe, None);
+
+        let mut missing = Settings::parse("app_exe=Absent.exe").unwrap();
+        assert!(missing.check(&index).is_err());
+    }
 
     #[test]
     fn complete_index_recreates_the_entry_offsets() {

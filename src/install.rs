@@ -227,7 +227,7 @@ fn stage_package(
             &receipt,
             &package.id,
         )?;
-        package.receipt = Some(receipt);
+        package.receipt = Some(Box::new(receipt));
     } else {
         write_payload(&stage, control, changes, executable, &package.id)?;
     }

@@ -5,12 +5,14 @@ use std::io::ErrorKind;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{self, Component, Path, PathBuf, Prefix};
 
+use install_rs::bundle::Settings;
 use windows::Win32::Foundation::{E_UNEXPECTED, ERROR_CANCELLED, HINSTANCE, HWND, WPARAM};
 use windows::Win32::Graphics::Gdi::{self as gdi, HFONT, HGDIOBJ};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
 };
+use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOS_DONTADDTORECENT, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
     FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, KNOWN_FOLDER_FLAG,
@@ -153,10 +155,41 @@ fn invalid_name(name: &OsStr) -> bool {
         })
 }
 
-fn default_directory() -> Option<PathBuf> {
+fn default_directory(settings: Option<&Settings>) -> Option<PathBuf> {
+    if let Some(settings) = settings
+        && let Some(configured) = &settings.default_install_path
+        && let Some(path) = expand_directory(configured)
+        && check_path(&path).is_ok()
+    {
+        if path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&settings.install_folder))
+        {
+            return path.parent().map(Path::to_path_buf);
+        }
+        return Some(path);
+    }
     known_folder(&FOLDERID_LocalAppData)
         .ok()
         .map(|path| path.join("InstallRs"))
+}
+
+fn expand_directory(configured: &str) -> Option<PathBuf> {
+    let source = wide_path(Path::new(configured));
+    let source = PCWSTR(source.as_ptr());
+    // SAFETY: The source is NUL-terminated. Both calls use a buffer of the specified size.
+    unsafe {
+        let length = ExpandEnvironmentStringsW(source, None);
+        if length == 0 || length > 32_768 {
+            return None;
+        }
+        let mut buffer = vec![0; length as usize];
+        let written = ExpandEnvironmentStringsW(source, Some(&mut buffer));
+        if written == 0 || written > length {
+            return None;
+        }
+        Some(OsString::from_wide(&buffer[..written as usize - 1]).into())
+    }
 }
 
 pub(crate) fn known_folder(folder: &GUID) -> Result<PathBuf> {
@@ -250,8 +283,13 @@ pub(crate) struct DirectoryEdit {
 }
 
 impl DirectoryEdit {
-    pub(crate) fn new(parent: HWND, instance: HINSTANCE, dpi: u32) -> Result<Self> {
-        let initial_path = wide_path(&default_directory().unwrap_or_default());
+    pub(crate) fn new(
+        parent: HWND,
+        instance: HINSTANCE,
+        dpi: u32,
+        settings: Option<&Settings>,
+    ) -> Result<Self> {
+        let initial_path = wide_path(&default_directory(settings).unwrap_or_default());
         // SAFETY: `parent` belongs to this UI thread and hmenu supplies a child control ID.
         let hwnd = unsafe {
             win::CreateWindowExW(

@@ -30,15 +30,25 @@ package.conf
 
 `--arch` 默认为 `x64`，可指定 `x86`。命令生成 `MyAppSetup.exe`，发布时只需分发生成的 EXE。`package.conf` 和资源目录只在打包时读取。
 
+配置键使用以下小写写法。
+
 | 配置项 | 含义 |
 | --- | --- |
 | `product_name` | 窗口及 Windows 卸载列表中的产品名，默认 `InstallRs App` |
+| `app_guid` | 当前用户的固定卸载登记键，可填 GUID 或产品标识。省略时按安装实例生成 |
 | `install_folder` | 安装目标下的应用子目录，默认使用合法的产品名作为目录名 |
+| `default_install_path` | 安装首页预填的路径，支持绝对路径和 `%LOCALAPPDATA%` 等 Windows 环境变量。默认 `%LOCALAPPDATA%\InstallRs` |
+| `app_exe` | 相对于 `payload_dir` 的应用入口。省略时优先查找 `产品名.exe`。找不到同名文件或显式填写 `app_exe=` 时，入口打开安装目录 |
+| `product_version` | Windows 卸载列表显示的版本号，默认使用安装器版本 |
+| `product_publisher` | Windows 卸载列表显示的发布商，可留空 |
 | `payload_dir` | 相对于资源目录的应用子目录，默认 `.` 表示整个资源目录。设为 `app` 时只安装该目录的内容 |
-| `app_exe` | 相对于 `payload_dir` 的应用入口。已勾选的快捷方式或自启动入口打开该文件，留空时打开应用目录 |
 | `language` | 界面语言。默认 `auto`，也可用 `zh-CN`、`en-US` 或内嵌的其他语言 |
 | `progress_images` | 相对于资源目录的轮播图片路径，用 `\|` 分隔 |
 | `progress_interval_ms` | 两张进度图片的切换间隔，默认 3000 毫秒 |
+
+`default_install_path=%LOCALAPPDATA%\Programs` 与 `install_folder=MyApp` 组合后安装到 `%LOCALAPPDATA%\Programs\MyApp`。默认路径本身以 `MyApp` 结尾时，直接使用该目录。快捷方式和开机自启动按完成页的勾选设置，并使用配置的应用入口。[Windows 环境变量展开](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-expandenvironmentstringsw)
+
+填写 `app_guid` 后，同一 Windows 用户的该产品使用 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\<app_guid>`。同名登记已存在时，安装器保留原有登记和应用文件。版本和发布商分别写入 `DisplayVersion` 和 `Publisher`。[Windows 卸载登记字段](https://learn.microsoft.com/en-us/windows/win32/msi/uninstall-registry-key)
 
 ## 安装与卸载
 
@@ -108,7 +118,7 @@ rustup target add i686-pc-windows-msvc
 
 ## 验证状态
 
-x86 和 x64 构建各通过 29 项 Rust 测试及 Clippy 检查。在 Windows 11 x64 上用 CLI 生成两种架构的单文件包，移走打包输入后验证了内嵌翻译和进度图片、安装文件哈希、应用启动和卸载时用户文件保留。
+x86 和 x64 构建各通过 31 项 Rust 测试及 Clippy 检查。在 Windows 11 x64 上用 CLI 生成两种架构的单文件包，移走打包输入后验证了内嵌翻译和进度图片、安装文件哈希、默认路径、应用入口和产品信息登记。重复使用同一产品标识时验证了安装回滚，卸载时验证了用户文件保留。
 
 示例安装包已通过 125% 和 200% 跨屏布局、浅深色渐变、进度轮播、自动选择中文和翻译缺项回退验证。Windows 10 x86 与 x64 实机验收、干净系统验收和实际登录触发自启动仍待验证。
 

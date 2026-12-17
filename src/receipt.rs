@@ -15,18 +15,28 @@ pub(crate) struct Receipt {
 
 impl Receipt {
     pub(crate) fn new(bundle: &Bundle, language: &str) -> Self {
-        let settings = Settings {
-            product_name: bundle.settings.product_name.clone(),
-            install_folder: bundle.settings.install_folder.clone(),
-            payload_dir: None,
-            app_exe: bundle.settings.app_exe.clone(),
-        };
-        let config = format!(
-            "product_name={}\ninstall_folder={}\napp_exe={}\n{language}",
+        let mut settings = bundle.settings.clone();
+        settings.payload_dir = None;
+        settings.default_install_path = None;
+        let mut config = format!(
+            "product_name={}\ninstall_folder={}\napp_exe={}\n",
             settings.product_name,
             settings.install_folder,
             settings.app_exe.as_deref().unwrap_or_default()
         );
+        for (key, value) in [
+            ("app_guid", &settings.app_guid),
+            ("product_version", &settings.product_version),
+            ("product_publisher", &settings.product_publisher),
+        ] {
+            if let Some(value) = value {
+                config.push_str(key);
+                config.push('=');
+                config.push_str(value);
+                config.push('\n');
+            }
+        }
+        config.push_str(language);
         let entries = bundle
             .settings
             .payload(&bundle.index)

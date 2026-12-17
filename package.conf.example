@@ -1,10 +1,19 @@
-# UTF-8 build-time settings for install-rs-pack.
+# UTF-8 打包配置
+# 产品名、卸载标识、版本和发布商
 product_name=My App
+# app_guid={4e1bd3fe-b2cc-4234-af58-579777c4441f}
+product_version=1.0.0
+product_publisher=My Company
+
+# 默认安装到 %LOCALAPPDATA%\Programs\MyApp
+default_install_path=%LOCALAPPDATA%\Programs
 install_folder=MyApp
 payload_dir=app
-# Path to the application executable within app/.
-# app_exe=MyApp.exe
+# 应用入口相对于 app。省略时查找 My App.exe，留空时打开安装目录。
+# app_exe=My App.exe
+
+# 安装界面配置
 language=auto
-# Relative to the resources directory.
+# 图片路径相对于资源目录
 # progress_images=slides/01.png|slides/02.jpg
 progress_interval_ms=3000

@@ -332,3 +332,12 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - x86 和 x64 构建各通过 29 项 Rust 测试、格式检查和 Clippy。已校验两份安装器模板的架构、清单和 SHA-256，以及 `target\distribution\install-rs-pack.exe` 的 SHA-256。
 - 在 Windows 11 x64 上，将 CLI 单独复制到临时目录，用包含中文、空格和 `&` 的路径生成两种架构的安装包。移走打包输入后，实测独立 EXE 的内嵌翻译和图片、安装文件哈希、空目录、应用启动、卸载登记及用户文件保留。安装产物未生成 INI 配置。Windows 10 x86 和 x64 实机验收仍待完成。
 - 运行了 README 的打包命令，验证外置构建配置和已有输出保护。两份示例安装器也通过安装、目录错误弹框、125% 与 200% 跨屏切换、取消卸载及卸载清理回归验证。
+
+## 2026-12-17 · 模块 11 · 产品信息配置补充
+
+**已完成，待用户验收。**
+
+- 新增 `app_guid`、`default_install_path`、`product_version` 和 `product_publisher`。产品信息统一使用配置示例中的小写字段名。[配置示例](../package.conf.example) · [字段说明](../README.md#用-cli-生成安装包)
+- 默认路径可使用 Windows 环境变量，路径已包含产品子目录时直接使用该目录。省略应用入口时优先查找 `产品名.exe`，显式留空时打开安装目录。配置产品标识后，以该标识登记当前用户的卸载项，并记录版本和发布商。同名登记发生冲突时回滚本次安装，保留原有登记及文件。
+- x86 和 x64 构建各通过 31 项 Rust 测试、格式检查和 Clippy。已在 Windows 11 x64 用小写配置项实测两种架构的打包安装，核对默认路径、应用入口和卸载登记。使用同一标识尝试跨架构重复安装时，本次安装被清理，原安装及登记得以保留。两种安装包均实测卸载和用户文件保留，Windows 10 实机验收待完成。
+- 已更新 `target\distribution\install-rs-pack.exe` 和两份安装器模板，核对了架构和 SHA-256。
