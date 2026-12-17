@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use install_rs::bundle::Bundle;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 use windows::Win32::UI::Controls as controls;
@@ -11,6 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging as win;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::config::parse_ini;
+use crate::receipt::Receipt;
 
 const DEFAULT_LANGUAGE: &str = "zh-cn";
 const CHINESE: &str = include_str!("../assets/locales/zh-CN.ini");
@@ -30,14 +32,37 @@ struct Message {
 }
 
 impl Language {
-    fn from_catalog(tag: &str, overrides: BTreeMap<String, String>) -> Self {
+    fn from_catalog(tag: &str, overrides: BTreeMap<String, String>, product: Option<&str>) -> Self {
         let mut messages = parse_ini(CHINESE);
         if tag.split('-').next() == Some("en") {
             messages.extend(parse_ini(ENGLISH));
         }
+        if product.is_some() {
+            for (key, bundled_key) in [
+                ("page.welcome_detail", "bundle.welcome_detail"),
+                ("page.installing_detail", "bundle.installing_detail"),
+                ("page.success_detail", "bundle.success_detail"),
+                ("uninstall.confirm", "bundle.uninstall_confirm"),
+                ("uninstall.scope", "bundle.uninstall_scope"),
+                ("uninstall.running_detail", "bundle.uninstall_running"),
+            ] {
+                if let Some(text) = overrides
+                    .get(bundled_key)
+                    .or_else(|| messages.get(bundled_key))
+                    .cloned()
+                {
+                    messages.insert(key.to_owned(), text);
+                }
+            }
+        }
         for (key, translation) in overrides {
             if let Some(text) = messages.get_mut(&key) {
                 *text = translation;
+            }
+        }
+        if let Some(product) = product {
+            for key in ["app.title", "app.display_name"] {
+                messages.insert(key.to_owned(), product.to_owned());
             }
         }
 
@@ -57,23 +82,22 @@ impl Language {
         directory: Option<&Path>,
         configured: Option<&str>,
         system_language: &str,
+        bundle: Option<&Bundle>,
     ) -> Self {
         configured
-            .and_then(|tag| Self::choose(directory, tag))
-            .or_else(|| Self::choose(directory, system_language))
-            .unwrap_or_else(Self::default_language)
+            .and_then(|tag| Self::choose(directory, tag, bundle))
+            .or_else(|| Self::choose(directory, system_language, bundle))
+            .unwrap_or_else(|| {
+                Self::from_catalog(DEFAULT_LANGUAGE, BTreeMap::new(), product_name(bundle))
+            })
     }
 
-    fn choose(directory: Option<&Path>, requested: &str) -> Option<Self> {
+    fn choose(directory: Option<&Path>, requested: &str, bundle: Option<&Bundle>) -> Option<Self> {
         let tag = normalize(requested)?;
         let family = tag.split('-').next()?;
-        let overrides = directory
-            .and_then(|directory| {
-                let resources = directory.join("locales");
-                fs::read_to_string(resources.join(format!("{tag}.ini")))
-                    .or_else(|_| fs::read_to_string(resources.join(format!("{family}.ini"))))
-                    .ok()
-            })
+        let read = |tag| read_locale(directory, tag, bundle);
+        let overrides = read(&tag)
+            .or_else(|| read(family))
             .map_or_else(BTreeMap::new, |text| parse_ini(&text));
 
         let preferred = match (family, overrides.is_empty()) {
@@ -82,7 +106,11 @@ impl Language {
             (_, false) => &tag,
             _ => return None,
         };
-        Some(Self::from_catalog(preferred, overrides))
+        Some(Self::from_catalog(
+            preferred,
+            overrides,
+            product_name(bundle),
+        ))
     }
 
     fn from_snapshot(snapshot: &str) -> Self {
@@ -91,11 +119,11 @@ impl Language {
             .remove("language")
             .and_then(|tag| normalize(&tag))
             .unwrap_or_else(|| DEFAULT_LANGUAGE.to_owned());
-        Self::from_catalog(&tag, messages)
+        Self::from_catalog(&tag, messages, None)
     }
 
     fn default_language() -> Self {
-        Self::from_catalog(DEFAULT_LANGUAGE, BTreeMap::new())
+        Self::from_catalog(DEFAULT_LANGUAGE, BTreeMap::new(), None)
     }
 
     fn snapshot(&self) -> String {
@@ -105,6 +133,22 @@ impl Language {
         }
         result
     }
+}
+
+fn product_name(bundle: Option<&Bundle>) -> Option<&str> {
+    bundle.map(|bundle| bundle.settings.product_name.as_str())
+}
+
+fn read_locale(directory: Option<&Path>, tag: &str, bundle: Option<&Bundle>) -> Option<String> {
+    let name = format!("locales/{tag}.ini");
+    if let Some(bundle) = bundle {
+        return bundle
+            .read_resource(&name)
+            .ok()
+            .flatten()
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+    }
+    fs::read_to_string(directory?.join(name)).ok()
 }
 
 fn normalize(tag: &str) -> Option<String> {
@@ -134,16 +178,27 @@ fn system_ui_language() -> String {
     }
 }
 
-pub(crate) fn init_setup(directory: Option<&Path>, configured: Option<&str>) {
-    CURRENT.get_or_init(|| Language::from_directory(directory, configured, &system_ui_language()));
+pub(crate) fn init_setup(
+    directory: Option<&Path>,
+    configured: Option<&str>,
+    bundle: Option<&Bundle>,
+) {
+    CURRENT.get_or_init(|| {
+        Language::from_directory(directory, configured, &system_ui_language(), bundle)
+    });
 }
 
 pub(crate) fn init_installed(root: &Path) {
     CURRENT.get_or_init(|| {
-        fs::read_to_string(root.join(INSTALLED_LANGUAGE)).map_or_else(
-            |_| Language::default_language(),
-            |text| Language::from_snapshot(&text),
-        )
+        let receipt = Receipt::read(root)
+            .ok()
+            .flatten()
+            .map(|receipt| receipt.index.config);
+        receipt
+            .or_else(|| fs::read_to_string(root.join(INSTALLED_LANGUAGE)).ok())
+            .map_or_else(Language::default_language, |text| {
+                Language::from_snapshot(&text)
+            })
     });
 }
 
@@ -304,13 +359,16 @@ mod tests {
 
     #[test]
     fn uses_system_language_variants_and_falls_back_to_chinese() {
-        assert_eq!(Language::from_directory(None, None, "en-GB").tag, "en-us");
         assert_eq!(
-            Language::from_directory(None, None, "zh-Hans").tag,
+            Language::from_directory(None, None, "en-GB", None).tag,
+            "en-us"
+        );
+        assert_eq!(
+            Language::from_directory(None, None, "zh-Hans", None).tag,
             DEFAULT_LANGUAGE
         );
         assert_eq!(
-            Language::from_directory(None, None, "de-DE").tag,
+            Language::from_directory(None, None, "de-DE", None).tag,
             DEFAULT_LANGUAGE
         );
         assert!(normalize("../en-US").is_none());

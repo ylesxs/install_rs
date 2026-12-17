@@ -6,6 +6,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
+use install_rs::bundle::{LAUNCHER, MARKER};
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_DELETE, MoveFileW,
@@ -21,12 +22,13 @@ use windows::core::{Interface, PCWSTR, w};
 
 use crate::directory::{Apartment, known_folder, wide_path};
 use crate::i18n::{self, format_text, tr};
+use crate::receipt::Receipt;
 use crate::wizard::{CompletionOption, CompletionOptions};
 
 const SHORTCUT_NAME: &str = "InstallRs 示例";
 pub(crate) const PACKAGE_DIR: &str = "示例包";
-pub(crate) const PACKAGE_EXE: &str = "InstallRsSample.exe";
-pub(crate) const PACKAGE_ID: &str = "InstallRs.id";
+pub(crate) const PACKAGE_EXE: &str = LAUNCHER;
+pub(crate) const PACKAGE_ID: &str = MARKER;
 pub(crate) const REMOVE_ARGUMENT: &str = "--uninstall";
 pub(crate) const LAUNCH_ARGUMENT: &str = "--open-sample";
 pub(crate) const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -36,6 +38,7 @@ pub(crate) type IntegrationResult<T = ()> = Result<T, String>;
 pub(crate) struct Package {
     pub(crate) root: PathBuf,
     pub(crate) id: String,
+    pub(crate) receipt: Option<Receipt>,
 }
 
 impl Package {
@@ -43,21 +46,27 @@ impl Package {
         Ok(Self {
             root,
             id: unique_id()?,
+            receipt: None,
         })
     }
 
     pub(crate) fn read(root: &Path) -> IntegrationResult<Self> {
         let metadata = fs::symlink_metadata(root)
             .map_err(|error| i18n::error("package.read_directory", error))?;
-        if !metadata.is_dir()
-            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-            || root.file_name() != Some(OsStr::new(PACKAGE_DIR))
-        {
+        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
             return Err(tr("package.moved").to_owned());
         }
         let root = root
             .canonicalize()
             .map_err(|error| i18n::error("package.locate", error))?;
+        let receipt =
+            Receipt::read(&root).map_err(|error| i18n::error("package.read_receipt", error))?;
+        let folder = receipt.as_ref().map_or(PACKAGE_DIR, |receipt| {
+            receipt.settings.install_folder.as_str()
+        });
+        if root.file_name() != Some(OsStr::new(folder)) {
+            return Err(tr("package.moved").to_owned());
+        }
         let marker = root.join(PACKAGE_ID);
         marker_is_valid(&marker)?;
         let id =
@@ -65,7 +74,7 @@ impl Package {
         if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(tr("package.invalid_id").to_owned());
         }
-        Ok(Self { root, id })
+        Ok(Self { root, id, receipt })
     }
 
     pub(crate) fn executable(&self) -> PathBuf {
@@ -131,7 +140,14 @@ impl Package {
             .set(w!("DisplayName"), OsStr::new(tr("app.display_name")))
             .and_then(|()| key.set(w!("DisplayVersion"), OsStr::new(env!("CARGO_PKG_VERSION"))))
             .and_then(|()| key.set(w!("InstallLocation"), shell_path(&self.root).as_os_str()))
-            .and_then(|()| key.set(w!("UninstallString"), &command));
+            .and_then(|()| key.set(w!("UninstallString"), &command))
+            .and_then(|()| {
+                if self.receipt.is_some() {
+                    key.set(w!("InstallRsReceipt"), OsStr::new("1"))
+                } else {
+                    Ok(())
+                }
+            });
         drop(key);
         if let Err(error) = result {
             return match self.unregister_at(parent) {
@@ -173,6 +189,9 @@ impl Package {
         let location = shell_path(&self.root);
         if key.get(w!("InstallLocation"))?.as_deref() != Some(location.as_os_str()) {
             return Err(tr("registry.location_mismatch").to_owned());
+        }
+        if key.get(w!("InstallRsReceipt"))?.is_some() != self.receipt.is_some() {
+            return Err(tr("package.invalid_receipt").to_owned());
         }
         Ok(key)
     }
@@ -438,9 +457,10 @@ impl LinkChoice {
     }
 
     fn filename(self, package: &Package) -> String {
-        let name = match self {
-            Self::Desktop => SHORTCUT_NAME,
-            Self::Startup => "InstallRs 示例启动",
+        let name = match (&package.receipt, self) {
+            (Some(receipt), _) => &receipt.settings.install_folder,
+            (None, Self::Desktop) => SHORTCUT_NAME,
+            (None, Self::Startup) => "InstallRs 示例启动",
         };
         format!("{name} ({}).lnk", &package.id[..8])
     }

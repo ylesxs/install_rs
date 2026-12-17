@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use install_rs::bundle::{Bundle, RECEIPT};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -30,40 +31,34 @@ use crate::window;
 const WORKER_ARGUMENT: &str = "--uninstall-worker";
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-pub(crate) fn run_if_requested() -> Option<IntegrationResult> {
+pub(crate) fn run_if_requested(image: &Path, bundle: Option<&Bundle>) -> Option<IntegrationResult> {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
-    let image = std::env::current_exe();
-    let installed = image
-        .as_ref()
-        .is_ok_and(|path| path.file_name() == Some(OsStr::new(PACKAGE_EXE)));
+    let installed = bundle.is_none() && image.file_name() == Some(OsStr::new(PACKAGE_EXE));
     if command.is_none() && !installed {
         return None;
     }
     let mode = command.as_deref().and_then(OsStr::to_str);
     if mode != Some(WORKER_ARGUMENT) {
-        let directory = image.as_ref().ok().and_then(|path| path.parent());
+        let directory = image.parent();
         if let Some(root) = directory.filter(|_| installed) {
             i18n::init_installed(root);
         } else {
-            let config = SetupConfig::load(directory);
-            i18n::init_setup(directory, config.language.as_deref());
+            let config =
+                bundle.map_or_else(|| SetupConfig::load(directory), SetupConfig::load_bundle);
+            i18n::init_setup(directory, config.language.as_deref(), bundle);
         }
     }
-    Some(
-        image
-            .map_err(|error| i18n::error("maintenance.locate_program", error))
-            .and_then(|image| match mode {
-                Some(WORKER_ARGUMENT) => {
-                    let root = args.next().ok_or_else(|| tr("maintenance.missing_root"))?;
-                    let id = args.next().ok_or_else(|| tr("maintenance.missing_id"))?;
-                    run_worker(&image, Path::new(&root), &id)
-                }
-                Some(REMOVE_ARGUMENT) => open_uninstaller(&image),
-                Some(LAUNCH_ARGUMENT) | None if installed => open_sample(&image),
-                _ => Err(tr("maintenance.unknown_argument").to_owned()),
-            }),
-    )
+    Some((|| match mode {
+        Some(WORKER_ARGUMENT) => {
+            let root = args.next().ok_or_else(|| tr("maintenance.missing_root"))?;
+            let id = args.next().ok_or_else(|| tr("maintenance.missing_id"))?;
+            run_worker(image, Path::new(&root), &id)
+        }
+        Some(REMOVE_ARGUMENT) if installed => open_uninstaller(image),
+        Some(LAUNCH_ARGUMENT) | None if installed => open_sample(image),
+        _ => Err(tr("maintenance.unknown_argument").to_owned()),
+    })())
 }
 
 fn installed_package(image: &Path) -> IntegrationResult<Package> {
@@ -79,7 +74,16 @@ fn installed_package(image: &Path) -> IntegrationResult<Package> {
 
 fn open_sample(image: &Path) -> IntegrationResult {
     let package = installed_package(image)?;
-    let readme = wide_path(&shell_path(&package.root.join(SAMPLE_README)));
+    let destination = match &package.receipt {
+        Some(receipt) => receipt
+            .settings
+            .app_exe
+            .as_deref()
+            .map_or_else(|| package.root.clone(), |exe| package.root.join(exe)),
+        None => package.root.join(SAMPLE_README),
+    };
+    let target = wide_path(&shell_path(&destination));
+    let working = wide_path(&shell_path(destination.parent().unwrap_or(&package.root)));
     let _apartment =
         Apartment::enter().map_err(|error| i18n::error("maintenance.init_open", error))?;
     // SAFETY: The file path buffer is NUL-terminated and kept alive during the Shell call.
@@ -87,9 +91,9 @@ fn open_sample(image: &Path) -> IntegrationResult {
         ShellExecuteW(
             None,
             w!("open"),
-            PCWSTR(readme.as_ptr()),
+            PCWSTR(target.as_ptr()),
             PCWSTR::null(),
-            PCWSTR::null(),
+            PCWSTR(working.as_ptr()),
             SW_SHOWNORMAL,
         )
     };
@@ -182,6 +186,7 @@ fn run_worker(image: &Path, root: &Path, id: &OsStr) -> IntegrationResult {
             cleanup_warning,
         }),
         &SlideshowConfig::default(),
+        None,
     )
     .map_err(|error| i18n::error("uninstall.open_window", error))
 }
@@ -261,19 +266,7 @@ pub(crate) fn uninstall(
     package.remove_links(&key)?;
     report(25);
 
-    let resources = package.root.join(SAMPLE_RESOURCES);
-    let owns_resources = match resources.symlink_metadata() {
-        Ok(metadata) => {
-            metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => false,
-        Err(error) => return Err(i18n::error("uninstall.access_resources", error)),
-    };
-    remove_sample_file(&package.root.join(SAMPLE_README))?;
-    if owns_resources {
-        remove_sample_file(&package.root.join(SAMPLE_IMAGE))?;
-        remove_empty(&resources)?;
-    }
+    remove_payload(package)?;
     report(50);
 
     // The installed process starts this helper and exits. Allow a short interval for its image
@@ -281,7 +274,7 @@ pub(crate) fn uninstall(
     remove_launcher(&package.executable())?;
     report(75);
     drop(key);
-    if let Err(error) = unregister_with_language(package, parent_key) {
+    if let Err(error) = unregister_with_record(package, parent_key) {
         return match copy_new(helper, &package.executable()) {
             Ok(()) => Err(error),
             Err(restore) => Err(format!(
@@ -297,17 +290,69 @@ pub(crate) fn uninstall(
     Ok(())
 }
 
-fn unregister_with_language(package: &Package, parent_key: &str) -> IntegrationResult {
-    let path = package.root.join(INSTALLED_LANGUAGE);
-    let saved_language = fs::read(&path).ok();
+fn remove_payload(package: &Package) -> IntegrationResult {
+    if let Some(receipt) = &package.receipt {
+        for entry in receipt.index.entries.iter().rev() {
+            if let Some(path) = owned_path(&package.root, &entry.path)? {
+                if entry.directory {
+                    if is_owned_directory(&path)? {
+                        remove_empty(&path)?;
+                    }
+                } else {
+                    remove_sample_file(&path)?;
+                }
+            }
+        }
+        return Ok(());
+    }
+    let resources = package.root.join(SAMPLE_RESOURCES);
+    remove_sample_file(&package.root.join(SAMPLE_README))?;
+    if is_owned_directory(&resources)? {
+        remove_sample_file(&package.root.join(SAMPLE_IMAGE))?;
+        remove_empty(&resources)?;
+    }
+    Ok(())
+}
+
+fn owned_path(root: &Path, name: &str) -> IntegrationResult<Option<PathBuf>> {
+    let mut path = root.to_owned();
+    let mut parts = name.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        if parts.peek().is_some() && !is_owned_directory(&path)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(path))
+}
+
+fn is_owned_directory(path: &Path) -> IntegrationResult<bool> {
+    match path.symlink_metadata() {
+        Ok(metadata) => {
+            Ok(metadata.is_dir()
+                && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(i18n::error("uninstall.access_resources", error)),
+    }
+}
+
+fn unregister_with_record(package: &Package, parent_key: &str) -> IntegrationResult {
+    let filename = if package.receipt.is_some() {
+        RECEIPT
+    } else {
+        INSTALLED_LANGUAGE
+    };
+    let path = package.root.join(filename);
+    let saved_record = fs::read(&path).ok();
     remove_sample_file(&path)?;
     package.unregister_at(parent_key).map_err(|error| {
-        if let Some(language) = saved_language
-            && let Err(restore) = write_new(&mut language.as_slice(), &path)
+        if let Some(record) = saved_record
+            && let Err(restore) = write_new(&mut record.as_slice(), &path)
         {
             format!(
                 "{error}\n{}",
-                i18n::error("uninstall.restore_language", restore)
+                i18n::error("uninstall.restore_record", restore)
             )
         } else {
             error

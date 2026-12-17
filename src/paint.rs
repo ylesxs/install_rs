@@ -2,6 +2,7 @@ use std::fs;
 use std::ptr::{NonNull, null, null_mut};
 use std::time::Duration;
 
+use install_rs::bundle::Bundle;
 use windows::Win32::Foundation::{E_FAIL, RECT};
 use windows::Win32::Graphics::Gdi::{DrawFocusRect, HDC};
 use windows::Win32::Graphics::GdiPlus as gdi;
@@ -36,14 +37,17 @@ pub(crate) struct Painter {
 }
 
 impl Painter {
-    pub(crate) fn new(slideshow: &SlideshowConfig) -> Result<Self> {
+    pub(crate) fn new(slideshow: &SlideshowConfig, bundle: Option<&Bundle>) -> Result<Self> {
         let session = PaintSession::new()?;
         let image = Picture::load(&WELCOME_IMAGE)?;
         let mut slides: Vec<_> = slideshow
             .images
             .iter()
             .filter_map(|path| {
-                let bytes = fs::read(path).ok()?;
+                let bytes = match bundle {
+                    Some(bundle) => bundle.read_resource(path.to_str()?).ok().flatten()?,
+                    None => fs::read(path).ok()?,
+                };
                 Picture::load(&bytes).ok()
             })
             .collect();

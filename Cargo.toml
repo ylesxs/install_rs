@@ -2,6 +2,7 @@
 name = "install-rs"
 version = "0.1.0"
 edition = "2024"
+default-run = "install-rs"
 publish = false
 license = "MIT"
 

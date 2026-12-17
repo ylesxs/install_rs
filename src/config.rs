@@ -1,7 +1,9 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use install_rs::bundle::Bundle;
+pub(crate) use install_rs::bundle::parse_config as parse_ini;
 
 #[derive(Default)]
 pub(crate) struct SetupConfig {
@@ -24,6 +26,10 @@ impl Default for SlideshowConfig {
 }
 
 impl SetupConfig {
+    pub(crate) fn load_bundle(bundle: &Bundle) -> Self {
+        Self::from_ini(Path::new(""), &bundle.index.config)
+    }
+
     pub(crate) fn load(directory: Option<&Path>) -> Self {
         directory
             .and_then(|directory| {
@@ -56,23 +62,6 @@ impl SetupConfig {
             slideshow,
         }
     }
-}
-
-pub(crate) fn parse_ini(input: &str) -> BTreeMap<String, String> {
-    input
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.starts_with(['#', ';', '[']))
-        .filter_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            let (key, value) = (key.trim(), value.trim());
-            if key.is_empty() || value.is_empty() || value.contains('\0') {
-                return None;
-            }
-            Some((key.to_owned(), value.to_owned()))
-        })
-        .collect()
 }
 
 #[cfg(test)]

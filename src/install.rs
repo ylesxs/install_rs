@@ -1,16 +1,18 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
+use install_rs::bundle::{Bundle, RECEIPT};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, MoveFileW};
 use windows::core::PCWSTR;
 
 use crate::i18n::{self, INSTALLED_LANGUAGE, format_text, tr};
 use crate::integration::{IntegrationResult, PACKAGE_DIR, PACKAGE_EXE, PACKAGE_ID, Package};
+use crate::receipt::Receipt;
 use crate::{WELCOME_IMAGE, directory};
 
 pub(crate) const SAMPLE_README: &str = "使用说明.txt";
@@ -52,7 +54,7 @@ pub(crate) struct InstallTask {
 }
 
 impl InstallTask {
-    pub(crate) fn start(destination: PathBuf) -> io::Result<Self> {
+    pub(crate) fn start(destination: PathBuf, bundle: Option<Arc<Bundle>>) -> io::Result<Self> {
         let executable = std::env::current_exe()?;
         let control = Arc::new(Control::default());
         let worker_control = Arc::clone(&control);
@@ -63,6 +65,7 @@ impl InstallTask {
                     &destination,
                     &worker_control,
                     &executable,
+                    bundle.as_deref(),
                     Package::register,
                 )
             })?;
@@ -175,17 +178,19 @@ fn install(
     path: &Path,
     control: &Control,
     executable: &Path,
+    bundle: Option<&Bundle>,
     register: impl FnOnce(&Package) -> IntegrationResult,
 ) -> InstallResult<Package> {
     let mut changes = Changes::default();
-    let result =
-        stage_package(path, control, &mut changes, executable).and_then(|(stage, package)| {
+    let result = stage_package(path, control, &mut changes, executable, bundle).and_then(
+        |(stage, package)| {
             control.begin_publish()?;
             publish_package(&stage, &package.root)?;
             changes.published(&stage, &package.root);
             register(&package).map_err(InstallError::Failed)?;
             Ok(package)
-        });
+        },
+    );
     let package = changes.finish(result)?;
     control.progress.store(100, Ordering::Relaxed);
     Ok(package)
@@ -196,18 +201,36 @@ fn stage_package(
     control: &Control,
     changes: &mut Changes,
     executable: &Path,
+    bundle: Option<&Bundle>,
 ) -> InstallResult<(PathBuf, Package)> {
     control.checkpoint()?;
     let target = prepare_destination(path, control, changes)?;
-    match target.join(PACKAGE_DIR).symlink_metadata() {
-        Ok(_) => return Err(package_exists()),
+    let folder = bundle.map_or(PACKAGE_DIR, |bundle| {
+        bundle.settings.install_folder.as_str()
+    });
+    match target.join(folder).symlink_metadata() {
+        Ok(_) => return Err(package_exists(folder)),
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(InstallError::directory_io("install.inspect_dir", error)),
     }
 
-    let package = Package::new(target.join(PACKAGE_DIR)).map_err(InstallError::Failed)?;
+    let mut package = Package::new(target.join(folder)).map_err(InstallError::Failed)?;
     let stage = changes.create_stage(&target, control)?;
-    write_payload(&stage, control, changes, executable, &package.id)?;
+    if let Some(bundle) = bundle {
+        let receipt = Receipt::new(bundle, &i18n::snapshot());
+        write_bundle(
+            &stage,
+            control,
+            changes,
+            executable,
+            bundle,
+            &receipt,
+            &package.id,
+        )?;
+        package.receipt = Some(receipt);
+    } else {
+        write_payload(&stage, control, changes, executable, &package.id)?;
+    }
     Ok((stage, package))
 }
 
@@ -224,7 +247,12 @@ fn publish_package(stage: &Path, destination: &Path) -> InstallResult {
     };
     moved.map_err(|error| {
         if destination.symlink_metadata().is_ok() {
-            package_exists()
+            package_exists(
+                destination
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(PACKAGE_DIR),
+            )
         } else {
             InstallError::directory_io("install.publish", error.into())
         }
@@ -267,10 +295,10 @@ fn prepare_destination(
     Ok(target)
 }
 
-fn package_exists() -> InstallError {
+fn package_exists(folder: &str) -> InstallError {
     InstallError::Directory(format_text(
         "install.package_exists",
-        &[("folder", &PACKAGE_DIR)],
+        &[("folder", &folder)],
     ))
 }
 
@@ -316,6 +344,86 @@ fn write_payload(
     )
 }
 
+fn write_bundle(
+    stage: &Path,
+    control: &Control,
+    changes: &mut Changes,
+    image: &Path,
+    bundle: &Bundle,
+    receipt: &Receipt,
+    id: &str,
+) -> InstallResult {
+    let mut source =
+        File::open(image).map_err(|error| InstallError::io("install.open_launcher", error))?;
+    let record = receipt
+        .encode()
+        .map_err(|error| InstallError::io("install.create_file", error))?;
+    let payload_size: u64 = bundle
+        .settings
+        .payload(&bundle.index)
+        .map(|(entry, _)| entry.length)
+        .sum();
+    let mut progress = CopyProgress {
+        control,
+        written: 0,
+        total: bundle.engine_len + payload_size + record.len() as u64 + id.len() as u64,
+    };
+    for (entry, relative) in bundle.settings.payload(&bundle.index) {
+        control.checkpoint()?;
+        let path = stage.join(relative);
+        if entry.directory {
+            fs::create_dir(&path)
+                .map_err(|error| InstallError::io("install.create_resources", error))?;
+            changes.created.push(Created::StageDirectory(path));
+        } else {
+            let input = bundle
+                .open_entry(&mut source, entry)
+                .map_err(|error| InstallError::io("install.read_file", error))?;
+            write_sized_file(path, input, entry.length, changes, &mut progress)?;
+        }
+    }
+    source
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| InstallError::io("install.open_launcher", error))?;
+    write_sized_file(
+        stage.join(PACKAGE_EXE),
+        source.take(bundle.engine_len),
+        bundle.engine_len,
+        changes,
+        &mut progress,
+    )?;
+    write_file(
+        stage.join(PACKAGE_ID),
+        id.as_bytes(),
+        changes,
+        &mut progress,
+    )?;
+    write_file(
+        stage.join(RECEIPT),
+        record.as_slice(),
+        changes,
+        &mut progress,
+    )
+}
+
+fn write_sized_file(
+    path: PathBuf,
+    input: impl Read,
+    size: u64,
+    changes: &mut Changes,
+    progress: &mut CopyProgress<'_>,
+) -> InstallResult {
+    let start = progress.written;
+    write_file(path, input, changes, progress)?;
+    if progress.written - start != size {
+        return Err(InstallError::io(
+            "install.read_file",
+            io::Error::from(ErrorKind::UnexpectedEof),
+        ));
+    }
+    Ok(())
+}
+
 struct CopyProgress<'a> {
     control: &'a Control,
     written: u64,
@@ -347,7 +455,8 @@ fn write_file(
         file.write_all(&buffer[..size])
             .map_err(|error| InstallError::io("install.write_file", error))?;
         progress.written += size as u64;
-        let percent = (progress.written * 100 / progress.total).min(99) as u8;
+        let percent =
+            (u128::from(progress.written) * 100 / u128::from(progress.total)).min(99) as u8;
         progress.control.progress.store(percent, Ordering::Relaxed);
     }
     file.sync_all()
@@ -476,7 +585,13 @@ mod tests {
     }
 
     fn install_sample(path: &Path, control: &Control) -> InstallResult<Package> {
-        install(path, control, &std::env::current_exe().unwrap(), |_| Ok(()))
+        install(
+            path,
+            control,
+            &std::env::current_exe().unwrap(),
+            None,
+            |_| Ok(()),
+        )
     }
 
     fn check_sample_files(path: &Path) {
@@ -522,7 +637,7 @@ mod tests {
         let control = Control::default();
         let mut changes = Changes::default();
         let executable = std::env::current_exe().unwrap();
-        let (stage, _) = stage_package(&target, &control, &mut changes, &executable).unwrap();
+        let (stage, _) = stage_package(&target, &control, &mut changes, &executable, None).unwrap();
         assert!(stage.join(SAMPLE_README).is_file());
         assert_eq!(control.progress.load(Ordering::Relaxed), 99);
 
@@ -540,7 +655,7 @@ mod tests {
         let control = Control::default();
         let mut changes = Changes::default();
         let executable = std::env::current_exe().unwrap();
-        let (stage, _) = stage_package(&test.0, &control, &mut changes, &executable).unwrap();
+        let (stage, _) = stage_package(&test.0, &control, &mut changes, &executable, None).unwrap();
         let destination = test.0.join(PACKAGE_DIR);
         fs::create_dir(&destination).unwrap();
         let existing = destination.join("原有文件.txt");
@@ -580,7 +695,7 @@ mod tests {
         let keep = test.0.join("原有文件.txt");
         fs::write(&keep, b"keep").unwrap();
         let executable = std::env::current_exe().unwrap();
-        let result = install(&test.0, &Control::default(), &executable, |_| {
+        let result = install(&test.0, &Control::default(), &executable, None, |_| {
             Err("卸载登记不可写".to_owned())
         });
         assert!(matches!(result, Err(InstallError::Failed(_))));

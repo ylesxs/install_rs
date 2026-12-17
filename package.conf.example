@@ -1,0 +1,10 @@
+# UTF-8 build-time settings for install-rs-pack.
+product_name=My App
+install_folder=MyApp
+payload_dir=app
+# Path to the application executable within app/.
+# app_exe=MyApp.exe
+language=auto
+# Relative to the resources directory.
+# progress_images=slides/01.png|slides/02.jpg
+progress_interval_ms=3000

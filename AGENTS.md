@@ -14,11 +14,12 @@
 | [src/layout.rs](src/layout.rs) · [src/paint.rs](src/paint.rs) | DPI 布局、标题栏和页面绘制 |
 | [src/theme.rs](src/theme.rs) | Windows 应用颜色模式、变更通知和浅色、深色配色 |
 | [src/config.rs](src/config.rs) · [src/slideshow.rs](src/slideshow.rs) | 安装包配置和安装进度图片轮播时序 |
+| [src/bin/install-rs-pack.rs](src/bin/install-rs-pack.rs) · [src/bundle.rs](src/bundle.rs) · [src/receipt.rs](src/receipt.rs) | 命令行打包、内嵌资源索引和已安装文件记录 |
 | [src/i18n.rs](src/i18n.rs) · [assets/locales](assets/locales) | 语言配置、内置翻译及已安装的语言记录 |
 | [src/directory.rs](src/directory.rs) · [src/install.rs](src/install.rs) | 路径校验、目录选择、文件安装和回滚 |
 | [src/integration.rs](src/integration.rs) · [src/maintenance.rs](src/maintenance.rs) | 当前用户的 Windows 集成、示例启动和卸载 |
 | [build.rs](build.rs) | 为开发、测试和发布构建配置 Windows 清单资源 |
-| [scripts/package-windows.ps1](scripts/package-windows.ps1) | 嵌入发布资源、构建 x86 或 x64 EXE 和生成校验文件 |
+| [scripts/package-windows.ps1](scripts/package-windows.ps1) · [scripts/package-cli.ps1](scripts/package-cli.ps1) | 构建 x86 与 x64 安装器、内嵌模板构建打包 CLI 和生成校验文件 |
 
 ## 已验收的交互
 

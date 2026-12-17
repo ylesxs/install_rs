@@ -1,7 +1,9 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::{from_mut, from_ref};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use install_rs::bundle::Bundle;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
@@ -38,7 +40,11 @@ use crate::wizard::{Action, CompletionOptions, Flow, Outcome, Page, Wizard};
 const TIMER_INTERVAL_MS: u32 = 80;
 const SLIDESHOW_FRAME_INTERVAL_MS: u32 = 16;
 
-pub(crate) fn run(removal: Option<Removal>, slideshow: &SlideshowConfig) -> Result<()> {
+pub(crate) fn run(
+    removal: Option<Removal>,
+    slideshow: &SlideshowConfig,
+    bundle: Option<Arc<Bundle>>,
+) -> Result<()> {
     let (flow, title) = if removal.is_some() {
         (Flow::Uninstall, HSTRING::from(uninstall_title()))
     } else {
@@ -61,7 +67,8 @@ pub(crate) fn run(removal: Option<Removal>, slideshow: &SlideshowConfig) -> Resu
         }
 
         let state = WizardWindow {
-            painter: Painter::new(slideshow)?,
+            painter: Painter::new(slideshow, bundle.as_deref())?,
+            bundle,
             slideshow_start: Cell::new(None),
             slide_frame: Cell::new(None),
             theme: Cell::new(Theme::system()),
@@ -236,6 +243,7 @@ impl Task {
 
 struct WizardWindow {
     painter: Painter,
+    bundle: Option<Arc<Bundle>>,
     slideshow_start: Cell<Option<Instant>>,
     slide_frame: Cell<Option<SlideFrame>>,
     theme: Cell<Theme>,
@@ -559,7 +567,7 @@ impl WizardWindow {
             .directory
             .get()
             .ok_or_else(|| tr("window.read_directory"))?;
-        InstallTask::start(edit.path())
+        InstallTask::start(edit.path(), self.bundle.clone())
             .map(Task::Install)
             .map_err(|error| i18n::error("window.start_task", error))
     }

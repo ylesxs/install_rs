@@ -322,3 +322,13 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - 安装进度页通过 `install-rs.ini` 的 `progress_images` 和 `progress_interval_ms` 读取有序图片列表及切换间隔。默认间隔为 3000 毫秒，图片保留原比例。切换时同时淡出当前图和淡入下一张，离开进度页时停止轮播。无法读取的图片会跳过，没有有效图片时使用内置插画。[进度轮播配置](../README.md#安装进度图片轮播) · [GDI+ 图像透明度](https://learn.microsoft.com/en-us/windows/win32/gdiplus/-gdiplus-using-a-color-matrix-to-set-alpha-values-in-images-use)
 - x86 和 x64 各通过 27 项 Rust 测试、格式检查和 Clippy。Windows 11 x64 实测两份发布包的安装、卸载、目录错误弹框和跨屏布局，校验了发布清单与 SHA-256。
 - 在延长后台任务的验证构建中，分别以 650 和 1050 毫秒观察 PNG 和 JPEG 的实际过渡帧，确认能够循环、跳过坏图并在进入完成页后停止。浅色和深色窗口都通过了连续渐变检查。Windows 10 实机验收仍待完成。
+
+## 2026-12-17 · 模块 11 · 命令行单文件打包
+
+**已完成，待用户验收。**
+
+- 新增 `install-rs-pack.exe`。用 `--resources`、`--config` 和 `--output` 指定资源目录、UTF-8 配置及输出文件，`--arch` 可选 `x86` 或 `x64`，默认 `x64`。生成的 EXE 内含应用文件、界面配置、可选翻译和轮播图片，发布时可单独分发。[打包命令](../README.md#用-cli-生成安装包) · [配置示例](../package.conf.example)
+- 配置支持设置产品名、安装子目录和应用入口。应用文件可放在 `payload_dir` 指定的子目录，安装器单独使用资源目录中的翻译和图片。安装时记录本次写入的文件和目录及已选语言，卸载按记录清理并保留用户新增的文件。
+- x86 和 x64 构建各通过 29 项 Rust 测试、格式检查和 Clippy。已校验两份安装器模板的架构、清单和 SHA-256，以及 `target\distribution\install-rs-pack.exe` 的 SHA-256。
+- 在 Windows 11 x64 上，将 CLI 单独复制到临时目录，用包含中文、空格和 `&` 的路径生成两种架构的安装包。移走打包输入后，实测独立 EXE 的内嵌翻译和图片、安装文件哈希、空目录、应用启动、卸载登记及用户文件保留。安装产物未生成 INI 配置。Windows 10 x86 和 x64 实机验收仍待完成。
+- 运行了 README 的打包命令，验证外置构建配置和已有输出保护。两份示例安装器也通过安装、目录错误弹框、125% 与 200% 跨屏切换、取消卸载及卸载清理回归验证。
