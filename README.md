@@ -1,6 +1,20 @@
 # InstallRs
 
-InstallRs 是面向 Windows 10 和 Windows 11 的安装向导，使用 Rust、Win32 和 GDI+。打包 CLI 可把应用文件、语言和轮播资源内嵌到 x86 或 x64 的单个 EXE。
+InstallRs 使用 Rust、Win32 和 GDI+ 构建 Windows 安装向导。打包 CLI 将应用文件、配置和界面资源内嵌到一个 x86 或 x64 的 EXE，方便直接分发给用户。
+
+[安装流程](#安装流程) · [生成安装包](#用-cli-生成安装包) · [界面配色](#界面主题) · [开发与发布](#开发与打包)
+
+## 安装流程
+
+以下为 Windows 11 深色模式下的 x64 安装包实拍。点击图片可查看原图。
+
+<p align="center">
+  <a href="docs/screenshots/install-welcome.png"><img src="docs/screenshots/install-welcome.png" width="720" alt="安装首页，可输入或浏览目标目录，然后开始安装"></a>
+</p>
+
+| 安装进度 | 安装完成 |
+| --- | --- |
+| <a href="docs/screenshots/install-progress.png"><img src="docs/screenshots/install-progress.png" width="360" alt="安装中，窗口底部显示安装进度和百分比"></a> | <a href="docs/screenshots/install-complete.png"><img src="docs/screenshots/install-complete.png" width="360" alt="安装完成，可选择创建快捷方式和开机自启动"></a> |
 
 ## 系统与安装包
 
@@ -11,18 +25,6 @@ InstallRs 是面向 Windows 10 和 Windows 11 的安装向导，使用 Rust、Wi
 | Windows 11 x64 | x64，或通过 WOW64 运行 x86 |
 
 Windows 11 的 x86 兼容指在 64 位系统上运行 32 位安装包。[微软架构说明](https://support.microsoft.com/en-us/windows/experience/compatibility/32-bit-and-64-bit-windows-frequently-asked-questions) · [WOW64](https://learn.microsoft.com/en-us/windows/win32/winprog64/running-32-bit-applications)
-
-## 仓库结构
-
-| 目录 | 职责 |
-| --- | --- |
-| `crates/installer` | Windows 安装器，`src/ui` 包含界面和向导状态，`src/installation` 包含路径选择、安装、Windows 集成和卸载 |
-| `crates/bundle` | 共享封包库，负责配置、资源索引和 EXE 内嵌数据读写 |
-| `crates/packer` | 命令行打包器，内含 x86 和 x64 安装器模板 |
-| `packages/install-rs-pack` | npm workspace 中的 Windows 打包器分发包 |
-| `assets` | 内置图片、示例安装文件和翻译 |
-
-根目录的 `cargo run` 默认启动安装器。运行整个工作区的验证时使用 `cargo test --workspace --locked`。
 
 ## 用 CLI 生成安装包
 
@@ -128,6 +130,18 @@ progress_interval_ms=3000
 ```
 
 间隔单位为毫秒，默认 3000。进度页按列表顺序循环，保留图片的原始比例，切换时淡出当前图并淡入下一张。无法读取的图片会跳过，一张有效图片会静态展示。没有有效轮播图片时显示安装向导的主插画。离开安装进度页时停止轮播。
+
+## 仓库结构
+
+| 目录 | 职责 |
+| --- | --- |
+| `crates/installer` | Windows 安装器，`src/ui` 包含界面和向导状态，`src/installation` 包含路径选择、安装、Windows 集成和卸载 |
+| `crates/bundle` | 共享封包库，负责配置、资源索引和 EXE 内嵌数据读写 |
+| `crates/packer` | 命令行打包器，内含 x86 和 x64 安装器模板 |
+| `packages/install-rs-pack` | npm workspace 中的 Windows 打包器分发包 |
+| `assets` | 内置图片、示例安装文件和翻译 |
+
+根目录的 `cargo run` 默认启动安装器。运行整个工作区的验证时使用 `cargo test --workspace --locked`。
 
 ## 开发与打包
 
