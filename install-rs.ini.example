@@ -1,3 +1,8 @@
-# InstallRs UI language. Save as install-rs.ini beside the installer.
+# InstallRs options. Save as install-rs.ini beside the installer in UTF-8.
 # Use auto, zh-CN, en-US, or a tag such as fr-FR for locales/fr-fr.ini.
 language=auto
+
+# Optional progress images in display order, separated by |.
+# Relative paths are resolved from the installer's folder.
+# progress_images=slides/01.png|slides/02.jpg
+progress_interval_ms=3000

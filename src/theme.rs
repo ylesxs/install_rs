@@ -55,8 +55,6 @@ impl Theme {
 
 pub(crate) struct Palette {
     pub(crate) background: [u32; 2],
-    pub(crate) panel: u32,
-    pub(crate) panel_border: u32,
     pub(crate) text: u32,
     pub(crate) detail_text: u32,
     pub(crate) control_text: u32,
@@ -80,8 +78,6 @@ pub(crate) struct Palette {
 
 const LIGHT: Palette = Palette {
     background: [0xffedf2ff, 0xffffffff],
-    panel: 0xfff3f6fd,
-    panel_border: 0xffe1e8f5,
     text: 0xff192337,
     detail_text: 0xff626d83,
     control_text: 0xff455372,
@@ -105,8 +101,6 @@ const LIGHT: Palette = Palette {
 
 const DARK: Palette = Palette {
     background: [0xff222b43, 0xff141925],
-    panel: 0xff1b2336,
-    panel_border: 0xff313a51,
     text: 0xffeef2ff,
     detail_text: 0xffaebad3,
     control_text: 0xffd7e0f4,

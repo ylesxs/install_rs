@@ -22,7 +22,7 @@ Windows 11 的 x86 兼容指在 64 位系统上运行 32 位安装包。[微软�
 
 ## 界面主题
 
-安装和卸载向导跟随 Windows「设置 → 个性化 → 颜色」中的应用模式。启动时使用当前浅色或深色配色，运行中切换会立即更新向导页面和控件，保留正在填写的内容及进度。读取不到应用模式时使用浅色。Windows 文件夹选择器和原生提示框由系统绘制。[Windows 应用颜色设置](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common#personalization---colors)
+安装和卸载向导跟随 Windows「设置 → 个性化 → 颜色」中的应用模式，使用整窗渐变背景。启动时使用当前浅色或深色配色，运行中切换会立即更新向导页面和控件，保留正在填写的内容及进度。读取不到应用模式时使用浅色。Windows 文件夹选择器和原生提示框由系统绘制。[Windows 应用颜色设置](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common#personalization---colors)
 
 ## 界面语言
 
@@ -35,6 +35,17 @@ language=en-US
 `auto` 跟随系统，`zh-CN` 选择简体中文，`en-US` 选择英语。若要补充其他语言，可在 EXE 同目录新建像 `locales/fr-fr.ini` 这样的翻译文件，并设定 `language=fr-FR`。例如在其中填写 `button.install=Installer`。可参考 [简体中文资源](assets/locales/zh-CN.ini) 和 [英语资源](assets/locales/en-US.ini) 的键名和占位符。缺项先使用同语种的内置文本，再回退到简体中文。
 
 安装时会保存使用的翻译，卸载时沿用该版本。Windows 文件夹选择器的系统导航使用 Windows 显示语言，向导会设置其标题和确认按钮。
+
+## 安装进度图片轮播
+
+将图片放在安装包旁，在同一个 `install-rs.ini` 中填写图片列表和切换间隔。列表用 `|` 分隔，可混用 PNG 和 JPEG。相对路径以 EXE 所在目录为准，也可填写本地绝对路径。
+
+```ini
+progress_images=slides/01.png|slides/02.jpg
+progress_interval_ms=3000
+```
+
+间隔单位为毫秒，默认 3000。进度页按列表顺序循环，保留图片的原始比例，切换时淡出当前图并淡入下一张。无法读取的图片会跳过，一张有效图片会静态展示，没有有效图片时使用内置插画。离开安装进度页时停止轮播。
 
 ## 开发与打包
 
@@ -61,7 +72,7 @@ rustup target add i686-pc-windows-msvc
 
 ## 验证状态
 
-x86 和 x64 构建各通过 23 项 Rust 测试。Windows 11 x64 本机验证了两种安装包的安装、样例启动、卸载及 125% 和 200% 跨屏布局，也验证了自动选择中文和外部翻译缺项时的回退。Windows 10 x86 与 x64 实机验收、干净系统验收和实际登录触发自启动仍待验证。
+x86 和 x64 构建各通过 27 项 Rust 测试。Windows 11 x64 本机验证了两种安装包的安装、样例启动、卸载及 125% 和 200% 跨屏布局，也验证了浅深色渐变、进度轮播、自动选择中文和外部翻译缺项时的回退。Windows 10 x86 与 x64 实机验收、干净系统验收和实际登录触发自启动仍待验证。
 
 - [开发计划](docs/development-plan.md)
 - [开发记录](docs/development-log.md)

@@ -13,6 +13,7 @@
 | [src/window.rs](src/window.rs) · [src/wizard.rs](src/wizard.rs) | 窗口消息、后台任务驱动和向导状态 |
 | [src/layout.rs](src/layout.rs) · [src/paint.rs](src/paint.rs) | DPI 布局、标题栏和页面绘制 |
 | [src/theme.rs](src/theme.rs) | Windows 应用颜色模式、变更通知和浅色、深色配色 |
+| [src/config.rs](src/config.rs) · [src/slideshow.rs](src/slideshow.rs) | 安装包配置和安装进度图片轮播时序 |
 | [src/i18n.rs](src/i18n.rs) · [assets/locales](assets/locales) | 语言配置、内置翻译及已安装的语言记录 |
 | [src/directory.rs](src/directory.rs) · [src/install.rs](src/install.rs) | 路径校验、目录选择、文件安装和回滚 |
 | [src/integration.rs](src/integration.rs) · [src/maintenance.rs](src/maintenance.rs) | 当前用户的 Windows 集成、示例启动和卸载 |

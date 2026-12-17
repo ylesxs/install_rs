@@ -17,6 +17,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
 
+use crate::config::{SetupConfig, SlideshowConfig};
 use crate::directory::{Apartment, wide_path};
 use crate::i18n::{self, INSTALLED_LANGUAGE, format_text, tr};
 use crate::install::{SAMPLE_IMAGE, SAMPLE_README, SAMPLE_RESOURCES};
@@ -45,7 +46,8 @@ pub(crate) fn run_if_requested() -> Option<IntegrationResult> {
         if let Some(root) = directory.filter(|_| installed) {
             i18n::init_installed(root);
         } else {
-            i18n::init_setup(directory);
+            let config = SetupConfig::load(directory);
+            i18n::init_setup(directory, config.language.as_deref());
         }
     }
     Some(
@@ -172,12 +174,15 @@ fn run_worker(image: &Path, root: &Path, id: &OsStr) -> IntegrationResult {
         return Err(tr("uninstall.id_mismatch").to_owned());
     }
     let location = HSTRING::from(shell_path(&package.root).to_string_lossy().as_ref());
-    window::run(Some(Removal {
-        package,
-        image,
-        location,
-        cleanup_warning,
-    }))
+    window::run(
+        Some(Removal {
+            package,
+            image,
+            location,
+            cleanup_warning,
+        }),
+        &SlideshowConfig::default(),
+    )
     .map_err(|error| i18n::error("uninstall.open_window", error))
 }
 

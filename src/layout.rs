@@ -281,7 +281,11 @@ impl Layout {
         }
     }
 
-    pub(crate) fn footer_top(self) -> i32 {
+    pub(crate) fn slideshow_area(self) -> RECT {
+        self.rect(366, 79, 200, 224)
+    }
+
+    fn footer_top(self) -> i32 {
         let height = match (self.wizard.flow, self.wizard.page) {
             (_, Page::Progress(_)) => 62,
             (Flow::Install, Page::Ready | Page::Result(Outcome::Success)) => 176,

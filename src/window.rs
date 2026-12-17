@@ -1,5 +1,6 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::{from_mut, from_ref};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -22,6 +23,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging as win;
 use windows::core::{Error, HSTRING, Result, w};
 
+use crate::config::SlideshowConfig;
 use crate::directory::{self, DirectoryEdit, DirectoryError, EDIT_ID};
 use crate::i18n::{self, DialogKind, show_dialog, tr};
 use crate::install::{InstallError, InstallTask};
@@ -29,12 +31,14 @@ use crate::integration::{IntegrationResult, Package};
 use crate::layout::{Button, Layout, TITLE_BAR_HEIGHT, WIDTH, scale, window_height};
 use crate::maintenance::{Removal, RemovalTask, uninstall_title};
 use crate::paint::Painter;
+use crate::slideshow::SlideFrame;
 use crate::theme::{Theme, ThemeWatch, WM_APP_THEME_CHANGED, color_ref};
 use crate::wizard::{Action, CompletionOptions, Flow, Outcome, Page, Wizard};
 
 const TIMER_INTERVAL_MS: u32 = 80;
+const SLIDESHOW_FRAME_INTERVAL_MS: u32 = 16;
 
-pub(crate) fn run(removal: Option<Removal>) -> Result<()> {
+pub(crate) fn run(removal: Option<Removal>, slideshow: &SlideshowConfig) -> Result<()> {
     let (flow, title) = if removal.is_some() {
         (Flow::Uninstall, HSTRING::from(uninstall_title()))
     } else {
@@ -57,7 +61,9 @@ pub(crate) fn run(removal: Option<Removal>) -> Result<()> {
         }
 
         let state = WizardWindow {
-            painter: Painter::new()?,
+            painter: Painter::new(slideshow)?,
+            slideshow_start: Cell::new(None),
+            slide_frame: Cell::new(None),
             theme: Cell::new(Theme::system()),
             theme_watch: RefCell::new(None),
             dpi: Cell::new(dpi),
@@ -230,6 +236,8 @@ impl Task {
 
 struct WizardWindow {
     painter: Painter,
+    slideshow_start: Cell<Option<Instant>>,
+    slide_frame: Cell<Option<SlideFrame>>,
     theme: Cell<Theme>,
     theme_watch: RefCell<Option<ThemeWatch>>,
     dpi: Cell<u32>,
@@ -479,9 +487,23 @@ impl WizardWindow {
             self.operation_finished(hwnd, timer, result);
             return;
         }
+        self.animate_slideshow(hwnd);
         let action = wizard.update_progress(timer, progress);
         self.wizard.set(wizard);
         self.apply(hwnd, action);
+    }
+
+    fn animate_slideshow(&self, hwnd: HWND) {
+        let Some(start) = self.slideshow_start.get() else {
+            return;
+        };
+        let frame = self.painter.slide_frame(start.elapsed());
+        if self.slide_frame.replace(frame) != frame
+            && let Some(layout) = self.layout(hwnd)
+        {
+            // SAFETY: Repaint the image area of the live wizard on its UI thread.
+            let _ = unsafe { InvalidateRect(Some(hwnd), Some(&layout.slideshow_area()), false) };
+        }
     }
 
     fn operation_finished(&self, hwnd: HWND, timer: usize, result: WorkResult) {
@@ -511,6 +533,8 @@ impl WizardWindow {
                 (wizard.operation_finished(timer, Outcome::Success), None)
             }
         };
+        self.slideshow_start.set(None);
+        self.slide_frame.set(None);
         self.wizard.set(wizard);
         self.apply(hwnd, action);
         if let Some(message) = directory_message.filter(|_| action != Action::None) {
@@ -519,8 +543,13 @@ impl WizardWindow {
     }
 
     fn start_operation(&self, hwnd: HWND, timer: usize) -> IntegrationResult<Task> {
+        let interval = if self.slideshow_start.get().is_some() {
+            SLIDESHOW_FRAME_INTERVAL_MS
+        } else {
+            TIMER_INTERVAL_MS
+        };
         // SAFETY: The progress timer belongs to the wizard window on this thread.
-        if unsafe { win::SetTimer(Some(hwnd), timer, TIMER_INTERVAL_MS, None) } == 0 {
+        if unsafe { win::SetTimer(Some(hwnd), timer, interval, None) } == 0 {
             return Err(tr("window.start_progress").to_owned());
         }
         if let Some(removal) = &self.removal {
@@ -581,6 +610,10 @@ impl WizardWindow {
                 Action::Start(timer) => {
                     self.detail.replace(None);
                     self.package.replace(None);
+                    self.slideshow_start
+                        .set(self.painter.has_animation().then(Instant::now));
+                    self.slide_frame
+                        .set(self.painter.slide_frame(Duration::ZERO));
                     self.show_page(hwnd);
                     match self.start_operation(hwnd, timer) {
                         Ok(task) => {
@@ -714,6 +747,7 @@ unsafe extern "system" fn window_proc(
                         layout,
                         detail.as_ref(),
                         state.removal.as_ref().map(|removal| &removal.location),
+                        state.slide_frame.get(),
                         state.theme.get().palette(),
                     );
                 }

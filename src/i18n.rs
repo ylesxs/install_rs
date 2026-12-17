@@ -10,6 +10,8 @@ use windows::Win32::UI::Controls as controls;
 use windows::Win32::UI::WindowsAndMessaging as win;
 use windows::core::{HSTRING, PCWSTR, w};
 
+use crate::config::parse_ini;
+
 const DEFAULT_LANGUAGE: &str = "zh-cn";
 const CHINESE: &str = include_str!("../assets/locales/zh-CN.ini");
 const ENGLISH: &str = include_str!("../assets/locales/en-US.ini");
@@ -29,9 +31,9 @@ struct Message {
 
 impl Language {
     fn from_catalog(tag: &str, overrides: BTreeMap<String, String>) -> Self {
-        let mut messages = parse(CHINESE);
+        let mut messages = parse_ini(CHINESE);
         if tag.split('-').next() == Some("en") {
-            messages.extend(parse(ENGLISH));
+            messages.extend(parse_ini(ENGLISH));
         }
         for (key, translation) in overrides {
             if let Some(text) = messages.get_mut(&key) {
@@ -51,12 +53,12 @@ impl Language {
         }
     }
 
-    fn from_directory(directory: Option<&Path>, system_language: &str) -> Self {
-        let configured = directory
-            .and_then(|directory| fs::read_to_string(directory.join("install-rs.ini")).ok())
-            .and_then(|text| parse(&text).remove("language"));
+    fn from_directory(
+        directory: Option<&Path>,
+        configured: Option<&str>,
+        system_language: &str,
+    ) -> Self {
         configured
-            .as_deref()
             .and_then(|tag| Self::choose(directory, tag))
             .or_else(|| Self::choose(directory, system_language))
             .unwrap_or_else(Self::default_language)
@@ -72,7 +74,7 @@ impl Language {
                     .or_else(|_| fs::read_to_string(resources.join(format!("{family}.ini"))))
                     .ok()
             })
-            .map_or_else(BTreeMap::new, |text| parse(&text));
+            .map_or_else(BTreeMap::new, |text| parse_ini(&text));
 
         let preferred = match (family, overrides.is_empty()) {
             ("en", true) => "en-us",
@@ -84,7 +86,7 @@ impl Language {
     }
 
     fn from_snapshot(snapshot: &str) -> Self {
-        let mut messages = parse(snapshot);
+        let mut messages = parse_ini(snapshot);
         let tag = messages
             .remove("language")
             .and_then(|tag| normalize(&tag))
@@ -120,23 +122,6 @@ fn normalize(tag: &str) -> Option<String> {
     Some(tag)
 }
 
-fn parse(input: &str) -> BTreeMap<String, String> {
-    input
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.starts_with(['#', ';', '[']))
-        .filter_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            let (key, value) = (key.trim(), value.trim());
-            if key.is_empty() || value.is_empty() || value.contains('\0') {
-                return None;
-            }
-            Some((key.to_owned(), value.to_owned()))
-        })
-        .collect()
-}
-
 fn system_ui_language() -> String {
     let mut name = [0u16; 85];
     // SAFETY: Windows writes the locale name into the supplied UTF-16 buffer.
@@ -149,8 +134,8 @@ fn system_ui_language() -> String {
     }
 }
 
-pub(crate) fn init_setup(directory: Option<&Path>) {
-    CURRENT.get_or_init(|| Language::from_directory(directory, &system_ui_language()));
+pub(crate) fn init_setup(directory: Option<&Path>, configured: Option<&str>) {
+    CURRENT.get_or_init(|| Language::from_directory(directory, configured, &system_ui_language()));
 }
 
 pub(crate) fn init_installed(root: &Path) {
@@ -302,8 +287,8 @@ mod tests {
 
     #[test]
     fn embedded_catalogs_have_the_same_messages_and_placeholders() {
-        let chinese = parse(CHINESE);
-        let english = parse(ENGLISH);
+        let chinese = parse_ini(CHINESE);
+        let english = parse_ini(ENGLISH);
         assert_eq!(
             chinese.keys().collect::<Vec<_>>(),
             english.keys().collect::<Vec<_>>()
@@ -319,13 +304,13 @@ mod tests {
 
     #[test]
     fn uses_system_language_variants_and_falls_back_to_chinese() {
-        assert_eq!(Language::from_directory(None, "en-GB").tag, "en-us");
+        assert_eq!(Language::from_directory(None, None, "en-GB").tag, "en-us");
         assert_eq!(
-            Language::from_directory(None, "zh-Hans").tag,
+            Language::from_directory(None, None, "zh-Hans").tag,
             DEFAULT_LANGUAGE
         );
         assert_eq!(
-            Language::from_directory(None, "de-DE").tag,
+            Language::from_directory(None, None, "de-DE").tag,
             DEFAULT_LANGUAGE
         );
         assert!(normalize("../en-US").is_none());

@@ -1,4 +1,6 @@
-use std::ptr::{NonNull, null_mut};
+use std::fs;
+use std::ptr::{NonNull, null, null_mut};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{E_FAIL, RECT};
 use windows::Win32::Graphics::Gdi::{DrawFocusRect, HDC};
@@ -12,36 +14,53 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 use crate::WELCOME_IMAGE;
+use crate::config::SlideshowConfig;
 use crate::i18n::{format_text, tr, wide};
 use crate::layout::{Button, Layout};
+use crate::slideshow::{SlideFrame, frame_at};
 use crate::theme::Palette;
 use crate::wizard::{Outcome, Page};
 
 const ACCENT_TEXT: u32 = 0xffffffff;
 
 pub(crate) struct Painter {
-    // GDI+ requires the stream and session to outlive the decoded image.
-    image: Resource<gdi::GpImage>,
+    image: Picture,
+    slides: Vec<Picture>,
+    slide_interval: Duration,
+    fade_attributes: Option<Resource<gdi::GpImageAttributes>>,
     family: Resource<gdi::GpFontFamily>,
     format: Resource<gdi::GpStringFormat>,
     left_format: Resource<gdi::GpStringFormat>,
     right_format: Resource<gdi::GpStringFormat>,
-    _stream: IStream,
     _session: PaintSession,
 }
 
 impl Painter {
-    pub(crate) fn new() -> Result<Self> {
+    pub(crate) fn new(slideshow: &SlideshowConfig) -> Result<Self> {
         let session = PaintSession::new()?;
-        // SAFETY: The embedded bytes are valid for the call and are held by the stream.
-        let stream = unsafe { SHCreateMemStream(Some(&WELCOME_IMAGE)) }
-            .ok_or_else(|| Error::new(E_FAIL, tr("paint.load_art")))?;
+        let image = Picture::load(&WELCOME_IMAGE)?;
+        let mut slides: Vec<_> = slideshow
+            .images
+            .iter()
+            .filter_map(|path| {
+                let bytes = fs::read(path).ok()?;
+                Picture::load(&bytes).ok()
+            })
+            .collect();
 
         // SAFETY: Each constructor writes an owned object and the matching disposer is used.
         unsafe {
-            let image = Resource::new(gdi::GdipDisposeImage, |out| {
-                gdi::GdipLoadImageFromStream(&stream, out)
-            })?;
+            let fade_attributes = if slides.len() > 1 {
+                Resource::new(gdi::GdipDisposeImageAttributes, |out| {
+                    gdi::GdipCreateImageAttributes(out)
+                })
+                .ok()
+            } else {
+                None
+            };
+            if fade_attributes.is_none() {
+                slides.truncate(1);
+            }
             let family = Resource::new(gdi::GdipDeleteFontFamily, |out| {
                 gdi::GdipCreateFontFamilyFromName(w!("Microsoft YaHei UI"), null_mut(), out)
             })
@@ -52,14 +71,24 @@ impl Painter {
             })?;
             Ok(Self {
                 image,
+                slides,
+                slide_interval: slideshow.interval,
+                fade_attributes,
                 family,
                 format: text_format(gdi::StringAlignmentCenter)?,
                 left_format: text_format(gdi::StringAlignmentNear)?,
                 right_format: text_format(gdi::StringAlignmentFar)?,
-                _stream: stream,
                 _session: session,
             })
         }
+    }
+
+    pub(crate) fn has_animation(&self) -> bool {
+        self.slides.len() > 1
+    }
+
+    pub(crate) fn slide_frame(&self, elapsed: Duration) -> Option<SlideFrame> {
+        frame_at(self.slides.len(), self.slide_interval, elapsed)
     }
 
     pub(crate) fn page(
@@ -68,6 +97,7 @@ impl Painter {
         layout: Layout,
         detail_override: Option<&HSTRING>,
         location: Option<&HSTRING>,
+        frame: Option<SlideFrame>,
         palette: &Palette,
     ) -> Result<()> {
         let page = layout.wizard.page;
@@ -80,18 +110,15 @@ impl Painter {
             &self.left_format
         };
         with_canvas(dc, layout.client, |canvas| {
-            canvas.window_surface(layout.client, 0, layout, palette)?;
-            let image = content.image;
-            // SAFETY: The canvas and embedded image both have live GDI+ handles.
-            unsafe {
-                check(gdi::GdipDrawImageRectI(
-                    canvas.0.ptr(),
-                    self.image.ptr(),
-                    image.left,
-                    image.top,
-                    image.right - image.left,
-                    image.bottom - image.top,
-                ))?;
+            canvas.background(layout.client, 0, layout.client.bottom, palette.background)?;
+            if let (Page::Progress(_), Some(frame)) = (page, frame) {
+                let area = layout.slideshow_area();
+                if self.draw_slide(canvas, area, frame).is_err() {
+                    canvas.background(area, area.top, layout.client.bottom, palette.background)?;
+                    self.image.draw(canvas, content.image, null())?;
+                }
+            } else {
+                self.image.draw(canvas, content.image, null())?;
             }
             self.draw_text(
                 canvas,
@@ -141,6 +168,19 @@ impl Painter {
                 _ => Ok(()),
             }
         })
+    }
+
+    fn draw_slide(&self, canvas: &Canvas, area: RECT, frame: SlideFrame) -> Result<()> {
+        match frame {
+            SlideFrame::Still(index) => self.slides[index].draw(canvas, area, null()),
+            SlideFrame::Fade { from, to, blend } => {
+                let Some(attributes) = &self.fade_attributes else {
+                    return self.slides[from].draw(canvas, area, null());
+                };
+                self.slides[from].draw_faded(canvas, area, attributes, 1.0 - blend)?;
+                self.slides[to].draw_faded(canvas, area, attributes, blend)
+            }
+        }
     }
 
     fn directory_field(&self, canvas: &Canvas, layout: Layout, palette: &Palette) -> Result<()> {
@@ -217,7 +257,12 @@ impl Painter {
         let area = item.rcItem;
         let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
         with_canvas(item.hDC, area, |canvas| {
-            canvas.window_surface(area, layout.button(button).top, layout, palette)?;
+            canvas.background(
+                area,
+                layout.button(button).top,
+                layout.client.bottom,
+                palette.background,
+            )?;
             match button {
                 Button::Primary | Button::Secondary | Button::Browse => {
                     let (fill, text) = if Button::preferred(layout.wizard) == Some(button) {
@@ -482,64 +527,6 @@ fn with_canvas(dc: HDC, area: RECT, draw: impl FnOnce(&Canvas) -> Result<()>) ->
 }
 
 impl Canvas {
-    fn window_surface(
-        &self,
-        area: RECT,
-        window_y: i32,
-        layout: Layout,
-        palette: &Palette,
-    ) -> Result<()> {
-        let split = area.top + layout.footer_top() - window_y;
-        let upper = RECT {
-            bottom: area.bottom.min(split),
-            ..area
-        };
-        if upper.top < upper.bottom {
-            self.background(upper, window_y, layout.client.bottom, palette.background)?;
-        }
-        let lower = RECT {
-            top: area.top.max(split),
-            ..area
-        };
-        if lower.top < lower.bottom {
-            self.solid_rect(lower, palette.panel)?;
-        }
-        if (area.top..area.bottom).contains(&split) {
-            self.solid_rect(
-                RECT {
-                    top: split,
-                    bottom: split + 1,
-                    ..area
-                },
-                palette.panel_border,
-            )?;
-        }
-        Ok(())
-    }
-
-    fn solid_rect(&self, area: RECT, color: u32) -> Result<()> {
-        let brush = solid_brush(color)?;
-        // SAFETY: The canvas and brush are both live during the fill.
-        unsafe {
-            check(gdi::GdipSetSmoothingMode(
-                self.0.ptr(),
-                gdi::SmoothingModeNone,
-            ))?;
-            check(gdi::GdipFillRectangleI(
-                self.0.ptr(),
-                brush.ptr(),
-                area.left,
-                area.top,
-                area.right - area.left,
-                area.bottom - area.top,
-            ))?;
-            check(gdi::GdipSetSmoothingMode(
-                self.0.ptr(),
-                gdi::SmoothingModeAntiAlias,
-            ))
-        }
-    }
-
     fn background(
         &self,
         area: RECT,
@@ -637,6 +624,110 @@ fn solid_brush(color: u32) -> Result<Resource<gdi::GpBrush>> {
         Resource::new(gdi::GdipDeleteBrush, |out| {
             gdi::GdipCreateSolidFill(color, out.cast())
         })
+    }
+}
+
+struct Picture {
+    image: Resource<gdi::GpImage>,
+    width: i32,
+    height: i32,
+    // GDI+ can continue reading the stream after decoding the image headers.
+    _stream: IStream,
+}
+
+impl Picture {
+    fn load(bytes: &[u8]) -> Result<Self> {
+        let invalid_image = || Error::new(E_FAIL, tr("paint.load_art"));
+        if u32::try_from(bytes.len()).is_err() {
+            return Err(invalid_image());
+        }
+        // SAFETY: The stream copies the provided bytes and stays live with the image.
+        let stream = unsafe { SHCreateMemStream(Some(bytes)) }.ok_or_else(invalid_image)?;
+        let mut width = 0;
+        let mut height = 0;
+        // SAFETY: The decoder has a live stream and the dimension outputs are writable.
+        let image = unsafe {
+            let image = Resource::new(gdi::GdipDisposeImage, |out| {
+                gdi::GdipLoadImageFromStream(&stream, out)
+            })?;
+            check(gdi::GdipGetImageWidth(image.ptr(), &mut width))?;
+            check(gdi::GdipGetImageHeight(image.ptr(), &mut height))?;
+            image
+        };
+        let (Ok(width), Ok(height)) = (i32::try_from(width), i32::try_from(height)) else {
+            return Err(invalid_image());
+        };
+        if width == 0 || height == 0 {
+            return Err(invalid_image());
+        }
+        Ok(Self {
+            image,
+            width,
+            height,
+            _stream: stream,
+        })
+    }
+
+    fn draw(
+        &self,
+        canvas: &Canvas,
+        area: RECT,
+        attributes: *const gdi::GpImageAttributes,
+    ) -> Result<()> {
+        let area_width = area.right - area.left;
+        let area_height = area.bottom - area.top;
+        let scale = (f64::from(area_width) / f64::from(self.width))
+            .min(f64::from(area_height) / f64::from(self.height));
+        let width = (f64::from(self.width) * scale).round().max(1.0) as i32;
+        let height = (f64::from(self.height) * scale).round().max(1.0) as i32;
+        let left = area.left + (area_width - width) / 2;
+        let top = area.top + (area_height - height) / 2;
+        // SAFETY: The canvas, image, and any supplied attributes are live during the draw.
+        unsafe {
+            check(gdi::GdipDrawImageRectRectI(
+                canvas.0.ptr(),
+                self.image.ptr(),
+                left,
+                top,
+                width,
+                height,
+                0,
+                0,
+                self.width,
+                self.height,
+                gdi::UnitPixel,
+                attributes,
+                0,
+                null_mut(),
+            ))
+        }
+    }
+
+    fn draw_faded(
+        &self,
+        canvas: &Canvas,
+        area: RECT,
+        attributes: &Resource<gdi::GpImageAttributes>,
+        opacity: f32,
+    ) -> Result<()> {
+        let matrix = gdi::ColorMatrix {
+            m: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, opacity, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+        };
+        // SAFETY: The attributes are used only by the UI thread and GDI+ copies the matrix.
+        unsafe {
+            check(gdi::GdipSetImageAttributesColorMatrix(
+                attributes.ptr(),
+                gdi::ColorAdjustTypeBitmap,
+                true,
+                &matrix,
+                null(),
+                gdi::ColorMatrixFlagsDefault,
+            ))?;
+        }
+        self.draw(canvas, area, attributes.ptr())
     }
 }
 
