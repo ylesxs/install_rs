@@ -14,12 +14,17 @@
   "engines": {
     "node": ">=18"
   },
+  "main": "index.cjs",
+  "types": "index.d.ts",
   "bin": {
     "install-rs-pack": "bin/cli.cjs"
   },
   "files": [
     "bin/install-rs-pack.exe",
-    "package.conf.example"
+    "index.cjs",
+    "index.d.ts",
+    "package.conf.example",
+    "skills/install-rs-pack/SKILL.md"
   ],
   "scripts": {
     "prepack": "node ../../scripts/stage-npm.cjs"

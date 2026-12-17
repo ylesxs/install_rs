@@ -8,4 +8,25 @@ npx install-rs-pack --resources .\resources --config .\package.conf --output .\o
 
 Use `--arch x86` to generate a 32-bit installer. The default is `x64`. Start with the included `package.conf.example`. Distribute the generated `MyAppSetup.exe` to users.
 
+## Node.js API
+
+```js
+import { pack } from 'install-rs-pack';
+
+const installerPath = await pack({
+  resources: './resources',
+  config: './package.conf',
+  output: './out/MyAppSetup.exe',
+  arch: 'x64',
+});
+
+console.log(installerPath);
+```
+
+For CommonJS, use `const { pack } = require('install-rs-pack')`. Paths are resolved from the current working directory. The promise resolves to the absolute installer path or rejects with the packaging error. A native build failure exposes the exit status in `error.code` and its message in `error.stderr`. Use a new output path for each build to preserve any existing installer.
+
+## Agent skill
+
+Load the bundled skill from `skills/install-rs-pack` in this package. It covers resource paths, programmatic and CLI usage, and checking the installer artifact. [SKILL.md](skills/install-rs-pack/SKILL.md)
+
 See the [configuration reference](https://github.com/ylesxs/install_rs#用-cli-生成安装包) for the available fields.

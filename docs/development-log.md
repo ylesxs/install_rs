@@ -372,3 +372,11 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - 安装向导从 EXE 读取配色并随 Windows 应用模式切换。已安装文件记录保存配色覆盖项，卸载向导依据该记录选色。旧记录以及缺省或无效的单项使用内置配色。[配置说明](../README.md#界面主题)
 - x86 和 x64 各通过 33 项 Rust 测试、格式检查及 Clippy。在 Windows 11 x64 的系统深色模式、200% 缩放下移走打包输入，验证两种包的背景、主按钮、目录输入框、进度轨道与填充、完成页及卸载配色。实测缺省和无效值回退、首页控件边界和 Tab 导航。浅色和深色的单项解析分别通过测试。
 - 已重新生成并校验 x86 与 x64 模板、原生打包 CLI 和 npm 归档。Windows 10 实机验收待完成。
+
+## 2026-12-17 · 模块 15 · npm 函数式打包与 agent 技能
+
+**已完成，待用户验收。**
+
+- npm 包导出异步 `pack({ resources, config, output, arch })`，支持 ESM、CommonJS 和 TypeScript 类型。默认目标为 x64，函数成功返回生成 EXE 的绝对路径，原生错误会交给调用方处理。[Node.js API](../packages/install-rs-pack/README.md#nodejs-api)
+- Agent 使用的 `SKILL.md` 随 npm 归档分发，包含资源路径、函数、命令行与产物检查的操作说明。发布工作流在已有的 CLI 烟测后，从实际安装的归档调用函数验证两种架构。[Agent skill](../packages/install-rs-pack/skills/install-rs-pack/SKILL.md)
+- 在 Windows 11 使用 Node.js 24 离线安装重打的 npm 归档，验证了 ESM 生成默认 x64 包、CommonJS 生成 x86 包、含中文及 `&` 的路径、PE 架构和内嵌文件。无效参数会报错，重复输出会返回原生错误并保留原 EXE。原 CLI、类型文件及技能内容均在同一归档中验证通过。

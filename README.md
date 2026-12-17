@@ -49,6 +49,8 @@ npm 发布后也可以在 Windows 上用 Node.js 18 或更新版本运行同一�
 npx install-rs-pack --resources .\resources --config .\package.conf --output .\out\MyAppSetup.exe --arch x64
 ```
 
+Node.js 项目也可以调用异步的 `pack({ resources, config, output, arch })`，获取生成的 EXE 绝对路径。npm 包随附适合 agent 调用的说明。[函数式 API](packages/install-rs-pack/README.md#nodejs-api) · [Agent skill](packages/install-rs-pack/skills/install-rs-pack/SKILL.md)
+
 配置键使用以下小写写法。
 
 | 配置项 | 含义 |

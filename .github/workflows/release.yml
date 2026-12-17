@@ -102,6 +102,25 @@ jobs:
                   throw "The packaged CLI did not produce the $architecture installer."
               }
           }
+          Push-Location -LiteralPath $smoke
+          try {
+              @'
+          import assert from 'node:assert/strict';
+          import { stat } from 'node:fs/promises';
+          import { resolve } from 'node:path';
+          import { pack } from 'install-rs-pack';
+
+          for (const arch of ['x64', 'x86']) {
+              const output = `Smoke API & ${arch}.exe`;
+              const installer = await pack({ resources: 'resources', config: 'package.conf', output, arch });
+              assert.equal(installer, resolve(output));
+              const info = await stat(installer);
+              assert.ok(info.isFile() && info.size > 0);
+          }
+          '@ | node --input-type=module -
+          } finally {
+              Pop-Location
+          }
           $hash = (Get-FileHash -LiteralPath $tarball.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "sha256=$hash" >> $env:GITHUB_OUTPUT
 
