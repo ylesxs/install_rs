@@ -380,3 +380,8 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - npm 包导出异步 `pack({ resources, config, output, arch })`，支持 ESM、CommonJS 和 TypeScript 类型。默认目标为 x64，函数成功返回生成 EXE 的绝对路径，原生错误会交给调用方处理。[Node.js API](../packages/install-rs-pack/README.md#nodejs-api)
 - Agent 使用的 `SKILL.md` 随 npm 归档分发，包含资源路径、函数、命令行与产物检查的操作说明。发布工作流在已有的 CLI 烟测后，从实际安装的归档调用函数验证两种架构。[Agent skill](../packages/install-rs-pack/skills/install-rs-pack/SKILL.md)
 - 在 Windows 11 使用 Node.js 24 离线安装重打的 npm 归档，验证了 ESM 生成默认 x64 包、CommonJS 生成 x86 包、含中文及 `&` 的路径、PE 架构和内嵌文件。无效参数会报错，重复输出会返回原生错误并保留原 EXE。原 CLI、类型文件及技能内容均在同一归档中验证通过。
+
+### 打包配置参数说明
+
+- 在 `package.conf.example` 中逐项补齐产品信息、安装路径、应用入口、界面语言、图片和配色的用途、格式及缺省规则，同一颜色项的浅色和深色值并列展示。npm README 和技能文档均指向随包提供的注释版示例。
+- 已核对 54 个启用的示例值，重打并离线安装 npm 归档。核对了示例文件与仓库版本一致，并直接用归档内的示例生成了 x86 和 x64 独立 EXE。

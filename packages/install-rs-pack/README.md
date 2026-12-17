@@ -6,7 +6,7 @@ Generate an x86 or x64 Windows installer with your application files, configurat
 npx install-rs-pack --resources .\resources --config .\package.conf --output .\out\MyAppSetup.exe
 ```
 
-Use `--arch x86` to generate a 32-bit installer. The default is `x64`. Start with the included `package.conf.example`. Distribute the generated `MyAppSetup.exe` to users.
+Use `--arch x86` to generate a 32-bit installer. The default is `x64`. Copy the included `package.conf.example` to `package.conf` and use its comments to check field defaults, resource paths, and theme colors. Distribute the generated `MyAppSetup.exe` to users.
 
 ## Node.js API
 

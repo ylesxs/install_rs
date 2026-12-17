@@ -7,7 +7,7 @@ description: Build a standalone Windows installer from an application resource d
 
 在 Windows 上使用 Node.js 18 或更新版本。打包器来自项目已安装的 `install-rs-pack`，也可以从本地构建的 npm 归档安装。参数 `arch` 支持 `x86` 和 `x64`，省略时生成 x64 安装包。
 
-1. 确认资源目录、UTF-8 的 `package.conf` 和目标 EXE 路径。以包内的 `package.conf.example` 为参考，保留用户已选择的产品信息、界面配置和架构。
+1. 确认资源目录、UTF-8 的 `package.conf` 和目标 EXE 路径。查看包内的 `package.conf.example`，其中的注释说明各参数的用途、默认值、路径基准和配色。保留用户已选择的产品信息、界面配置和架构。
 2. `payload_dir` 相对于资源目录，`app_exe` 相对于 `payload_dir`。插画、轮播图和 `locales` 从资源目录读取。使用 `payload_dir=app` 时，安装内容取自 `app`，可把界面素材放在资源根目录的其他子目录。
 3. 在 Node.js 自动化中调用 `pack()`，终端任务也可以直接运行 CLI。相对参数路径按当前工作目录解析。
 

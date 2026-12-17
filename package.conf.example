@@ -1,71 +1,123 @@
-# UTF-8 打包配置
-# 产品名、卸载标识、版本和发布商
+# 复制为 package.conf，以 UTF-8 保存。配置行采用 key=value，键名使用小写。
+# 用单独的 # 注释行写说明。配置在打包时读入，随安装 EXE 内嵌。
+
+# 产品信息
+
+# 窗口标题和 Windows 卸载列表中的产品名。省略时为 InstallRs App。
 product_name=My App
+
+# 当前用户的卸载登记标识。可填 GUID 或不含斜杠的产品标识，省略时为每次安装生成标识。
+# 同一用户已有相同标识的登记时，安装器会保留原有安装并提示冲突。
 # app_guid={4e1bd3fe-b2cc-4234-af58-579777c4441f}
+
+# 在 Windows 卸载列表显示的版本。省略时使用安装器版本。
 product_version=1.0.0
+
+# 在 Windows 卸载列表显示的发布商。可留空。
 product_publisher=My Company
 
-# 默认安装到 %LOCALAPPDATA%\Programs\MyApp
+# 安装路径和文件
+
+# 首页预填的默认安装路径。可填绝对路径或以 %变量% 开头的路径。
+# 省略时使用 %LOCALAPPDATA%\InstallRs，由目标电脑展开环境变量。
 default_install_path=%LOCALAPPDATA%\Programs
+
+# 安装目录追加的产品文件夹名，只填单个目录名。省略时优先使用产品名，产品名不适合作目录名时用 InstallRsApp。
+# 此示例安装到 %LOCALAPPDATA%\Programs\MyApp，默认路径已含 MyApp 时直接使用该目录。
 install_folder=MyApp
+
+# 从 --resources 指定的目录中选择要安装的内容。省略或填写 . 时安装整个资源目录。
+# 填 app 时只安装 app 内的文件，插画、轮播图和翻译仍可放在资源根目录的其他子目录。
 payload_dir=app
-# 应用入口相对于 app。省略时查找 My App.exe，留空时打开安装目录。
+
+# 快捷方式和开机自启动使用的应用入口，路径相对于 payload_dir。
+# 省略时查找产品名.exe。找不到同名文件或显式填写 app_exe= 时打开安装目录。
 # app_exe=My App.exe
 
 # 安装界面配置
+
+# auto 跟随 Windows 显示语言，也可填 zh-CN、en-US 或配有 locales/<语种>.ini 的其他语种。
 language=auto
-# 图片路径相对于资源目录
+
+# 首页和完成页的主插画。PNG 或 JPEG 路径相对于资源目录，省略或读取失败时使用内置图。
 # welcome_image=images/welcome.png
+
+# 安装进度页的轮播图片，填写相对于资源目录的路径，用 | 分隔并按顺序播放。
+# 无有效轮播图时显示主插画，只有一张有效图时静态展示。
 # progress_images=slides/01.png|slides/02.jpg
+
+# 每张轮播图的切换间隔，单位为毫秒，填正整数。省略或无效时为 3000。
 progress_interval_ms=3000
 
-# 自绘界面配色，使用 #RRGGBB。以下浅色、深色值为内置默认方案。
-# 浅色
+# 界面配色
+
+# Windows 应用模式决定使用 theme.light 或 theme.dark。颜色格式为 #RRGGBB。
+# 以下值是两套内置方案的默认值，省略或无效的单项会使用对应默认值。
+
+# 窗口背景渐变的顶部和底部
 theme.light.background_top=#EDF2FF
 theme.light.background_bottom=#FFFFFF
-theme.light.text=#192337
-theme.light.detail_text=#626D83
-theme.light.control_text=#455372
-theme.light.error_text=#A43950
-theme.light.accent=#465BD7
-theme.light.accent_hover=#3B50C7
-theme.light.accent_pressed=#3044AD
-theme.light.accent_text=#FFFFFF
-theme.light.secondary=#EDF1FA
-theme.light.secondary_active=#E2E8F6
-theme.light.progress_track=#E3E9F5
-theme.light.progress_fill=#465BD7
-theme.light.field=#FFFFFF
-theme.light.field_border=#D5DEF0
-theme.light.field_focus=#7187E4
-theme.light.checkbox_border=#76839C
-theme.light.checkbox_tick=#FFFFFF
-theme.light.caption_icon=#4A566E
-theme.light.minimize_active=#E4EAF6
-theme.light.close_active=#FCE7EC
-theme.light.close_active_icon=#AE2E49
-
-# 深色
 theme.dark.background_top=#222B43
 theme.dark.background_bottom=#141925
+
+# 主文字与目录输入文字
+theme.light.text=#192337
 theme.dark.text=#EEF2FF
+# 辅助说明文字
+theme.light.detail_text=#626D83
 theme.dark.detail_text=#AEBAD3
+# 次按钮和复选项文字
+theme.light.control_text=#455372
 theme.dark.control_text=#D7E0F4
+# 失败状态的标题文字
+theme.light.error_text=#A43950
 theme.dark.error_text=#FF98A8
+
+# 主按钮的常态底色，也用作复选框勾选后的底色
+theme.light.accent=#465BD7
 theme.dark.accent=#495DD5
+# 主按钮的悬停和按下底色
+theme.light.accent_hover=#3B50C7
+theme.light.accent_pressed=#3044AD
 theme.dark.accent_hover=#4356C2
 theme.dark.accent_pressed=#3849AE
+# 主按钮文字
+theme.light.accent_text=#FFFFFF
 theme.dark.accent_text=#FFFFFF
+# 次按钮的常态底色和悬停、按下时的底色
+theme.light.secondary=#EDF1FA
+theme.light.secondary_active=#E2E8F6
 theme.dark.secondary=#2D3851
 theme.dark.secondary_active=#3B4866
+
+# 进度条轨道和已完成部分的填充，百分比文字也使用填充色
+theme.light.progress_track=#E3E9F5
+theme.light.progress_fill=#465BD7
 theme.dark.progress_track=#343F57
 theme.dark.progress_fill=#9FADFF
+
+# 目录输入框的底色，也用于未勾选复选框的内部
+theme.light.field=#FFFFFF
 theme.dark.field=#20283A
+# 目录输入框常态和聚焦时的边框
+theme.light.field_border=#D5DEF0
+theme.light.field_focus=#7187E4
 theme.dark.field_border=#5B6989
 theme.dark.field_focus=#96A7FF
+# 未勾选复选框的边框与勾选后的对勾
+theme.light.checkbox_border=#76839C
+theme.light.checkbox_tick=#FFFFFF
 theme.dark.checkbox_border=#8395B7
 theme.dark.checkbox_tick=#FFFFFF
+
+# 标题栏按钮的常态图标
+theme.light.caption_icon=#4A566E
 theme.dark.caption_icon=#C6D1E8
+# 最小化按钮悬停或按下时的底色
+theme.light.minimize_active=#E4EAF6
 theme.dark.minimize_active=#39445F
+# 关闭按钮悬停或按下时的底色和图标
+theme.light.close_active=#FCE7EC
+theme.light.close_active_icon=#AE2E49
 theme.dark.close_active=#632E3F
 theme.dark.close_active_icon=#FFBEC9
