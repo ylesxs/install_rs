@@ -1,6 +1,7 @@
 use windows::Win32::Foundation::RECT;
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR};
 
+use crate::i18n::{format_text, tr, wide};
 use crate::wizard::{CompletionOption, Outcome, Page, Wizard};
 
 pub(crate) const WIDTH: i32 = 600;
@@ -43,17 +44,21 @@ impl Button {
     }
 
     pub(crate) fn label(self, page: Page) -> Option<PCWSTR> {
+        self.label_key(page).map(wide)
+    }
+
+    fn label_key(self, page: Page) -> Option<&'static str> {
         match self {
-            Self::Minimize => Some(w!("最小化")),
-            Self::CaptionClose => Some(w!("关闭窗口")),
+            Self::Minimize => Some("caption.minimize"),
+            Self::CaptionClose => Some("caption.close"),
             Self::Primary => page.text().primary,
             Self::Secondary => page.text().secondary,
-            Self::Browse if page == Page::Options => Some(w!("浏览…")),
+            Self::Browse if page == Page::Options => Some("button.browse"),
             Self::CreateShortcut if page == Page::Result(Outcome::Success) => {
-                Some(w!("创建快捷方式"))
+                Some("choice.shortcut")
             }
             Self::StartWithWindows if page == Page::Result(Outcome::Success) => {
-                Some(w!("开机自启动"))
+                Some("choice.startup")
             }
             _ => None,
         }
@@ -72,16 +77,12 @@ impl Button {
             .is_some_and(|option| wizard.completion.selected(option))
     }
 
-    pub(crate) fn control_label(self, wizard: Wizard) -> Option<PCWSTR> {
-        let label = self.label(wizard.page)?;
+    pub(crate) fn control_label(self, wizard: Wizard) -> Option<HSTRING> {
+        let label = tr(self.label_key(wizard.page)?);
         Some(if self.selected(wizard) {
-            match self {
-                Self::CreateShortcut => w!("创建快捷方式（已选）"),
-                Self::StartWithWindows => w!("开机自启动（已选）"),
-                _ => label,
-            }
+            HSTRING::from(format_text("choice.selected", &[("label", &label)]))
         } else {
-            label
+            HSTRING::from(label)
         })
     }
 }
@@ -89,49 +90,59 @@ impl Button {
 pub(crate) struct PageText {
     pub(crate) title: PCWSTR,
     pub(crate) detail: Option<PCWSTR>,
-    primary: Option<PCWSTR>,
-    secondary: Option<PCWSTR>,
+    primary: Option<&'static str>,
+    secondary: Option<&'static str>,
 }
 
 impl Page {
     pub(crate) fn text(self) -> PageText {
         let (title, detail, primary, secondary) = match self {
             Self::Welcome => (
-                w!("欢迎使用安装向导"),
-                Some(w!("此版本安装内置示例文件。")),
-                Some(w!("下一步")),
+                "page.welcome",
+                Some("page.welcome_detail"),
+                Some("button.next"),
                 None,
             ),
-            Self::Options => (w!("安装选项"), None, Some(w!("开始安装")), Some(w!("返回"))),
+            Self::Options => (
+                "page.options",
+                None,
+                Some("button.install"),
+                Some("button.back"),
+            ),
             Self::Installing(installation) if installation.cancelling => (
-                w!("正在取消安装"),
-                Some(w!("正在清理本次产生的文件…")),
+                "page.cancelling",
+                Some("page.cancelling_detail"),
                 None,
                 None,
             ),
-            Self::Installing(_) => (w!("正在安装"), Some(w!("正在写入示例文件…")), None, None),
+            Self::Installing(_) => (
+                "page.installing",
+                Some("page.installing_detail"),
+                None,
+                None,
+            ),
             Self::Result(Outcome::Success) => (
-                w!("安装完成"),
-                Some(w!("示例包已写入所选安装目录。")),
-                Some(w!("完成")),
+                "page.success",
+                Some("page.success_detail"),
+                Some("button.finish"),
                 None,
             ),
             Self::Result(Outcome::Failure) => (
-                w!("安装失败"),
-                Some(w!("可以返回选项后重试。")),
-                Some(w!("返回选项")),
-                Some(w!("关闭")),
+                "page.failed",
+                Some("page.failed_detail"),
+                Some("button.options"),
+                Some("button.close"),
             ),
             Self::Result(Outcome::Cancelled) => (
-                w!("安装已取消"),
-                Some(w!("本次产生的文件已清理。")),
-                Some(w!("返回选项")),
-                Some(w!("关闭")),
+                "page.cancelled",
+                Some("page.cancelled_detail"),
+                Some("button.options"),
+                Some("button.close"),
             ),
         };
         PageText {
-            title,
-            detail,
+            title: wide(title),
+            detail: detail.map(wide),
             primary,
             secondary,
         }
@@ -219,15 +230,17 @@ impl Layout {
             Button::Primary => return self.centered(156, 338, 40),
             Button::Secondary => return self.paired(136, 338, 40, false),
             Button::CreateShortcut | Button::StartWithWindows => {
-                let row = self.centered(242, 276, 28);
+                let shortcut = checkbox_width(tr("choice.shortcut"));
+                let startup = checkbox_width(tr("choice.startup"));
+                let row = self.centered(shortcut + startup + 16, 276, 28);
                 return if button == Button::CreateShortcut {
                     RECT {
-                        right: row.left + self.px(120),
+                        right: row.left + self.px(shortcut),
                         ..row
                     }
                 } else {
                     RECT {
-                        left: row.right - self.px(106),
+                        left: row.right - self.px(startup),
                         ..row
                     }
                 };
@@ -257,6 +270,15 @@ impl Layout {
         area.right += offset;
         area
     }
+}
+
+fn checkbox_width(label: &str) -> i32 {
+    let text_width: i32 = label
+        .chars()
+        .take(30)
+        .map(|character| if character.is_ascii() { 8 } else { 14 })
+        .sum();
+    (36 + text_width).min(232)
 }
 
 #[cfg(test)]

@@ -20,9 +20,10 @@ use windows::Win32::UI::Shell::{
 use windows::core::{Interface, PCWSTR, w};
 
 use crate::directory::{Apartment, known_folder, wide_path};
+use crate::i18n::{self, format_text, tr};
 use crate::wizard::{CompletionOption, CompletionOptions};
 
-pub(crate) const APP_NAME: &str = "InstallRs 示例";
+const SHORTCUT_NAME: &str = "InstallRs 示例";
 pub(crate) const PACKAGE_DIR: &str = "示例包";
 pub(crate) const PACKAGE_EXE: &str = "InstallRsSample.exe";
 pub(crate) const PACKAGE_ID: &str = "InstallRs.id";
@@ -46,23 +47,23 @@ impl Package {
     }
 
     pub(crate) fn read(root: &Path) -> IntegrationResult<Self> {
-        let metadata =
-            fs::symlink_metadata(root).map_err(|error| format!("无法读取示例包目录：{error}"))?;
+        let metadata = fs::symlink_metadata(root)
+            .map_err(|error| i18n::error("package.read_directory", error))?;
         if !metadata.is_dir()
             || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
             || root.file_name() != Some(OsStr::new(PACKAGE_DIR))
         {
-            return Err("示例包目录的位置已改变。".to_owned());
+            return Err(tr("package.moved").to_owned());
         }
         let root = root
             .canonicalize()
-            .map_err(|error| format!("无法定位示例包目录：{error}"))?;
+            .map_err(|error| i18n::error("package.locate", error))?;
         let marker = root.join(PACKAGE_ID);
         marker_is_valid(&marker)?;
         let id =
-            fs::read_to_string(marker).map_err(|error| format!("无法读取安装标识：{error}"))?;
+            fs::read_to_string(marker).map_err(|error| i18n::error("package.read_id", error))?;
         if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err("安装标识无效。".to_owned());
+            return Err(tr("package.invalid_id").to_owned());
         }
         Ok(Self { root, id })
     }
@@ -78,7 +79,7 @@ impl Package {
             .read(true)
             .share_mode(FILE_SHARE_DELETE.0)
             .open(marker)
-            .map_err(|error| format!("无法访问安装标识，请检查权限或稍后重试：{error}"))
+            .map_err(|error| i18n::error("package.lock", error))
     }
 
     pub(crate) fn register(&self) -> IntegrationResult {
@@ -108,11 +109,11 @@ impl Package {
                 Some(&mut disposition),
             )
             .ok()
-            .map_err(|error| format!("无法写入当前用户的卸载登记：{error}"))?;
+            .map_err(|error| i18n::error("registry.register", error))?;
         }
         let key = Registration(handle);
         if disposition != reg::REG_CREATED_NEW_KEY {
-            return Err("当前用户的卸载登记已存在。".to_owned());
+            return Err(tr("registry.already_registered").to_owned());
         }
 
         let mut command = OsString::from("\"");
@@ -120,7 +121,7 @@ impl Package {
         command.push("\" ");
         command.push(REMOVE_ARGUMENT);
         let result = key
-            .set(w!("DisplayName"), OsStr::new(APP_NAME))
+            .set(w!("DisplayName"), OsStr::new(tr("app.display_name")))
             .and_then(|()| key.set(w!("DisplayVersion"), OsStr::new(env!("CARGO_PKG_VERSION"))))
             .and_then(|()| key.set(w!("InstallLocation"), shell_path(&self.root).as_os_str()))
             .and_then(|()| key.set(w!("UninstallString"), &command));
@@ -139,7 +140,7 @@ impl Package {
         // SAFETY: The name is a NUL-terminated key specific to this installation.
         unsafe { reg::RegDeleteKeyW(reg::HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr())) }
             .ok()
-            .map_err(|error| format!("无法清理卸载登记：{error}"))
+            .map_err(|error| i18n::error("registry.remove", error))
     }
 
     fn key_path(&self, parent: &str) -> String {
@@ -160,11 +161,11 @@ impl Package {
             )
         }
         .ok()
-        .map_err(|error| format!("无法打开当前用户的卸载登记：{error}"))?;
+        .map_err(|error| i18n::error("registry.open", error))?;
         let key = Registration(result);
         let location = shell_path(&self.root);
         if key.get(w!("InstallLocation"))?.as_deref() != Some(location.as_os_str()) {
-            return Err("卸载登记的目录与此示例包的位置不一致。".to_owned());
+            return Err(tr("registry.location_mismatch").to_owned());
         }
         Ok(key)
     }
@@ -178,9 +179,14 @@ impl Package {
                     LinkChoice::Desktop => &FOLDERID_Desktop,
                     LinkChoice::Startup => &FOLDERID_Startup,
                 };
-                known_folder(id).map_err(|error| format!("无法定位当前用户文件夹：{error}"))
+                known_folder(id).map_err(|error| i18n::error("link.find_user_folder", error))
             })
-            .map_err(|error| format!("{}失败：{error}", choice.label()))?;
+            .map_err(|error| {
+                format_text(
+                    "link.choice_failed",
+                    &[("action", &choice.label()), ("error", &error)],
+                )
+            })?;
         }
         Ok(())
     }
@@ -200,16 +206,16 @@ impl Package {
             Some(path) if path.file_name() == Some(OsStr::new(&choice.filename(self))) => {
                 match path.symlink_metadata() {
                     Ok(_) if self.owns_link(&path)? => return Ok(()),
-                    Ok(_) => return Err("登记位置存在其他快捷方式。".to_owned()),
+                    Ok(_) => return Err(tr("link.other_link").to_owned()),
                     Err(error) if error.kind() == ErrorKind::NotFound => path,
-                    Err(error) => return Err(error.to_string()),
+                    Err(error) => return Err(i18n::error("link.access", error)),
                 }
             }
-            Some(_) => return Err("登记的快捷方式名称无效。".to_owned()),
+            Some(_) => return Err(tr("link.invalid_name").to_owned()),
             None => {
                 let path = folder()?.join(choice.filename(self));
                 if path.symlink_metadata().is_ok() {
-                    return Err("目标位置已有同名快捷方式。".to_owned());
+                    return Err(tr("link.exists").to_owned());
                 }
                 key.set(choice.value(), path.as_os_str())?;
                 path
@@ -236,7 +242,7 @@ impl Package {
             return Ok(());
         };
         if path.file_name() != Some(OsStr::new(&choice.filename(self))) {
-            return Err("登记的快捷方式名称无效。".to_owned());
+            return Err(tr("link.invalid_name").to_owned());
         }
         match path.symlink_metadata() {
             Ok(metadata)
@@ -244,26 +250,26 @@ impl Package {
                     && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 =>
             {
                 if self.owns_link(&path)? {
-                    fs::remove_file(&path).map_err(|error| format!("无法删除快捷方式：{error}"))?;
+                    fs::remove_file(&path).map_err(|error| i18n::error("link.remove", error))?;
                 }
             }
             Ok(_) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("无法访问快捷方式：{error}")),
+            Err(error) => return Err(i18n::error("link.access", error)),
         }
         key.delete(choice.value())
     }
 
     fn link_description(&self) -> String {
-        format!("{APP_NAME} ({})", self.id)
+        format!("{SHORTCUT_NAME} ({})", self.id)
     }
 
     fn write_link(&self, path: &Path) -> IntegrationResult {
         let _apartment =
-            Apartment::enter().map_err(|error| format!("无法初始化快捷方式组件：{error}"))?;
-        let parent = path.parent().ok_or("无法定位快捷方式目录。")?;
+            Apartment::enter().map_err(|error| i18n::error("link.initialize", error))?;
+        let parent = path.parent().ok_or_else(|| tr("link.find_directory"))?;
         let stage = parent.join(format!("InstallRs-Link-{}", unique_id()?));
-        fs::create_dir(&stage).map_err(|error| format!("无法创建快捷方式临时目录：{error}"))?;
+        fs::create_dir(&stage).map_err(|error| i18n::error("link.create_temp", error))?;
         let source = stage.join("sample.lnk");
         let result = (|| {
             let target = wide_path(&shell_path(&self.executable()));
@@ -287,12 +293,12 @@ impl Package {
         let _ = fs::remove_file(&source);
         let cleanup = fs::remove_dir(&stage);
         result.map_err(|error| error.to_string())?;
-        cleanup.map_err(|error| format!("快捷方式已写入，但临时目录清理失败：{error}"))
+        cleanup.map_err(|error| i18n::error("link.cleanup_temp", error))
     }
 
     fn owns_link(&self, path: &Path) -> IntegrationResult<bool> {
         let _apartment =
-            Apartment::enter().map_err(|error| format!("无法初始化快捷方式组件：{error}"))?;
+            Apartment::enter().map_err(|error| i18n::error("link.initialize", error))?;
         let file = wide_path(path);
         let mut target = vec![0; 32768];
         let mut description = [0; 256];
@@ -308,7 +314,7 @@ impl Package {
                 link.GetArguments(&mut arguments)
             })()
         };
-        result.map_err(|error| format!("无法读取已登记的快捷方式：{error}"))?;
+        result.map_err(|error| i18n::error("link.read_saved", error))?;
         Ok(
             wide_string(&target) == shell_path(&self.executable()).as_os_str()
                 && wide_string(&description) == OsStr::new(&self.link_description())
@@ -334,7 +340,7 @@ impl Registration {
             )
         }
         .ok()
-        .map_err(|error| format!("无法保存安装记录：{error}"))
+        .map_err(|error| i18n::error("registry.save_record", error))
     }
 
     fn get(&self, name: PCWSTR) -> IntegrationResult<Option<OsString>> {
@@ -356,7 +362,7 @@ impl Registration {
         }
         status
             .ok()
-            .map_err(|error| format!("无法读取安装记录：{error}"))?;
+            .map_err(|error| i18n::error("registry.read_record", error))?;
         let mut value = vec![0; (size as usize).div_ceil(size_of::<u16>())];
         // SAFETY: The output buffer is allocated for the reported size.
         unsafe {
@@ -371,7 +377,7 @@ impl Registration {
             )
         }
         .ok()
-        .map_err(|error| format!("无法读取安装记录：{error}"))?;
+        .map_err(|error| i18n::error("registry.read_record", error))?;
         Ok(Some(wide_string(&value)))
     }
 
@@ -383,7 +389,7 @@ impl Registration {
         }
         status
             .ok()
-            .map_err(|error| format!("无法清理快捷方式记录：{error}"))
+            .map_err(|error| i18n::error("registry.delete_link_record", error))
     }
 }
 
@@ -412,8 +418,8 @@ impl LinkChoice {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Desktop => "创建桌面快捷方式",
-            Self::Startup => "配置开机自启动",
+            Self::Desktop => tr("link.desktop_action"),
+            Self::Startup => tr("link.startup_action"),
         }
     }
 
@@ -426,7 +432,7 @@ impl LinkChoice {
 
     fn filename(self, package: &Package) -> String {
         let name = match self {
-            Self::Desktop => APP_NAME,
+            Self::Desktop => SHORTCUT_NAME,
             Self::Startup => "InstallRs 示例启动",
         };
         format!("{name} ({}).lnk", &package.id[..8])
@@ -445,12 +451,12 @@ fn wide_string(units: &[u16]) -> OsString {
 fn marker_is_valid(path: &Path) -> IntegrationResult {
     let metadata = path
         .symlink_metadata()
-        .map_err(|error| format!("无法读取安装标识：{error}"))?;
+        .map_err(|error| i18n::error("package.read_id", error))?;
     if !metadata.is_file()
         || metadata.len() != 32
         || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
     {
-        return Err("安装标识无效。".to_owned());
+        return Err(tr("package.invalid_id").to_owned());
     }
     Ok(())
 }
@@ -476,7 +482,7 @@ pub(crate) fn unique_id() -> IntegrationResult<String> {
     // SAFETY: CoCreateGuid has no caller-owned parameters and can run outside an apartment.
     unsafe { CoCreateGuid() }
         .map(|guid| format!("{:032x}", guid.to_u128()))
-        .map_err(|error| format!("无法生成安装标识：{error}"))
+        .map_err(|error| i18n::error("package.generate_id", error))
 }
 
 #[cfg(test)]
@@ -523,7 +529,11 @@ mod tests {
         let package = Package::new(root).unwrap();
         fs::write(package.root.join(PACKAGE_ID), &package.id).unwrap();
         fs::write(package.executable(), b"launcher").unwrap();
-        for (name, _) in crate::install::PAYLOAD {
+        for name in [
+            crate::install::SAMPLE_README,
+            crate::install::SAMPLE_IMAGE,
+            i18n::INSTALLED_LANGUAGE,
+        ] {
             fs::write(package.root.join(name), b"example").unwrap();
         }
         let extra = package.root.join("用户文件.txt");
@@ -588,7 +598,22 @@ mod tests {
             .unwrap();
         drop(key);
 
-        uninstall(&package, "Software", &std::env::current_exe().unwrap()).unwrap();
+        let helper = scratch.0.join("uninstaller.exe");
+        fs::write(&helper, b"launcher").unwrap();
+        let language = package.root.join(i18n::INSTALLED_LANGUAGE);
+        let held_language = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&language)
+            .unwrap();
+        let error = uninstall(&package, "Software", &helper).unwrap_err();
+        assert!(error.contains(i18n::INSTALLED_LANGUAGE), "{error}");
+        assert!(package.registration("Software").is_ok());
+        assert_eq!(fs::read(package.executable()).unwrap(), b"launcher");
+        drop(held_language);
+        assert_eq!(fs::read(language).unwrap(), b"example");
+
+        uninstall(&package, "Software", &helper).unwrap();
         assert!(!desktop_link.exists() && !startup_link.exists());
         assert!(package.registration("Software").is_err());
         assert_eq!(fs::read(extra).unwrap(), b"keep");

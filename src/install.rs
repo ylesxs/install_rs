@@ -9,16 +9,13 @@ use std::thread::{self, JoinHandle};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, MoveFileW};
 use windows::core::PCWSTR;
 
+use crate::i18n::{self, INSTALLED_LANGUAGE, format_text, tr};
 use crate::integration::{IntegrationResult, PACKAGE_DIR, PACKAGE_EXE, PACKAGE_ID, Package};
 use crate::{WELCOME_IMAGE, directory};
 
-pub(crate) const PAYLOAD: &[(&str, &[u8])] = &[
-    (
-        "使用说明.txt",
-        include_bytes!("../assets/sample/使用说明.txt"),
-    ),
-    (r"资源\欢迎.png", &WELCOME_IMAGE),
-];
+pub(crate) const SAMPLE_README: &str = "使用说明.txt";
+pub(crate) const SAMPLE_IMAGE: &str = r"资源\欢迎.png";
+pub(crate) const SAMPLE_RESOURCES: &str = "资源";
 const COPY_CHUNK_SIZE: usize = 64 * 1024;
 static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
 
@@ -30,19 +27,20 @@ pub(crate) enum InstallError {
 }
 
 impl InstallError {
-    fn io(message: &str, error: io::Error) -> Self {
-        Self::Failed(io_message(message, error))
+    fn io(key: &'static str, error: io::Error) -> Self {
+        Self::Failed(io_message(key, error))
     }
 
-    fn directory_io(message: &str, error: io::Error) -> Self {
-        Self::Directory(io_message(message, error))
+    fn directory_io(key: &'static str, error: io::Error) -> Self {
+        Self::Directory(io_message(key, error))
     }
 }
 
-fn io_message(message: &str, error: io::Error) -> String {
+fn io_message(key: &'static str, error: io::Error) -> String {
+    let message = tr(key);
     match error.raw_os_error() {
-        Some(code) => format!("{message}（系统错误 {code}）。"),
-        None => format!("{message}。"),
+        Some(code) => format_text("error.os", &[("message", &message), ("code", &code)]),
+        None => format_text("error.simple", &[("message", &message)]),
     }
 }
 
@@ -105,12 +103,9 @@ impl InstallTask {
 
     pub(crate) fn result(&mut self) -> Option<InstallResult<Package>> {
         if self.worker.as_ref()?.is_finished() {
-            return Some(
-                self.worker
-                    .take()?
-                    .join()
-                    .unwrap_or_else(|_| Err(InstallError::Failed("安装任务意外中断。".to_owned()))),
-            );
+            return Some(self.worker.take()?.join().unwrap_or_else(|_| {
+                Err(InstallError::Failed(tr("install.interrupted").to_owned()))
+            }));
         }
         None
     }
@@ -207,7 +202,7 @@ fn stage_package(
     match target.join(PACKAGE_DIR).symlink_metadata() {
         Ok(_) => return Err(package_exists()),
         Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(InstallError::directory_io("无法检查安装目录", error)),
+        Err(error) => return Err(InstallError::directory_io("install.inspect_dir", error)),
     }
 
     let package = Package::new(target.join(PACKAGE_DIR)).map_err(InstallError::Failed)?;
@@ -231,7 +226,7 @@ fn publish_package(stage: &Path, destination: &Path) -> InstallResult {
         if destination.symlink_metadata().is_ok() {
             package_exists()
         } else {
-            InstallError::directory_io("无法将示例包移入安装目录", error.into())
+            InstallError::directory_io("install.publish", error.into())
         }
     })
 }
@@ -242,15 +237,15 @@ fn prepare_destination(
     changes: &mut Changes,
 ) -> InstallResult<PathBuf> {
     let directory = directory::resolve(path)
-        .map_err(|_| InstallError::Directory("无法访问安装目录，请检查路径。".to_owned()))?;
+        .map_err(|_| InstallError::Directory(tr("install.dir_unavailable").to_owned()))?;
     let missing = directory
         .path
         .strip_prefix(&directory.existing_parent)
-        .map_err(|_| InstallError::Directory("无法识别安装目录，请检查路径。".to_owned()))?;
+        .map_err(|_| InstallError::Directory(tr("install.dir_unknown").to_owned()))?;
     let mut target = directory
         .existing_parent
         .canonicalize()
-        .map_err(|error| InstallError::directory_io("无法定位安装目录", error))?;
+        .map_err(|error| InstallError::directory_io("install.locate_dir", error))?;
     for part in missing.components() {
         control.checkpoint()?;
         target.push(part.as_os_str());
@@ -265,10 +260,7 @@ fn prepare_destination(
                             && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
                     }) => {}
             Err(error) => {
-                return Err(InstallError::directory_io(
-                    "无法创建安装目录，请检查写入权限",
-                    error,
-                ));
+                return Err(InstallError::directory_io("install.create_dir", error));
             }
         }
     }
@@ -276,7 +268,10 @@ fn prepare_destination(
 }
 
 fn package_exists() -> InstallError {
-    InstallError::Directory("安装目录中已有「示例包」。请选择其他目录。".to_owned())
+    InstallError::Directory(format_text(
+        "install.package_exists",
+        &[("folder", &PACKAGE_DIR)],
+    ))
 }
 
 fn write_payload(
@@ -288,23 +283,29 @@ fn write_payload(
 ) -> InstallResult {
     control.checkpoint()?;
     let launcher =
-        File::open(executable).map_err(|error| InstallError::io("无法打开示例启动程序", error))?;
+        File::open(executable).map_err(|error| InstallError::io("install.open_launcher", error))?;
     let launcher_size = launcher
         .metadata()
-        .map_err(|error| InstallError::io("无法读取示例启动程序大小", error))?
+        .map_err(|error| InstallError::io("install.launcher_size", error))?
         .len();
-    let sample_bytes: u64 = PAYLOAD.iter().map(|(_, bytes)| bytes.len() as u64).sum();
+    let language = i18n::snapshot();
+    let files: [(&str, &[u8]); 3] = [
+        (SAMPLE_README, i18n::sample_readme()),
+        (SAMPLE_IMAGE, &WELCOME_IMAGE),
+        (INSTALLED_LANGUAGE, language.as_bytes()),
+    ];
+    let sample_bytes: u64 = files.iter().map(|(_, bytes)| bytes.len() as u64).sum();
     let mut progress = CopyProgress {
         control,
         written: 0,
         total: sample_bytes + launcher_size + id.len() as u64,
     };
-    let resources = stage.join("资源");
+    let resources = stage.join(SAMPLE_RESOURCES);
     fs::create_dir(&resources)
-        .map_err(|error| InstallError::directory_io("无法创建示例资源目录", error))?;
+        .map_err(|error| InstallError::directory_io("install.create_resources", error))?;
     changes.created.push(Created::StageDirectory(resources));
-    for (name, data) in PAYLOAD {
-        write_file(stage.join(name), *data, changes, &mut progress)?;
+    for (name, data) in files {
+        write_file(stage.join(name), data, changes, &mut progress)?;
     }
     write_file(stage.join(PACKAGE_EXE), launcher, changes, &mut progress)?;
     write_file(
@@ -332,25 +333,25 @@ fn write_file(
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|error| InstallError::io("无法创建示例文件", error))?;
+        .map_err(|error| InstallError::io("install.create_file", error))?;
     changes.created.push(Created::File(path));
     let mut buffer = [0; COPY_CHUNK_SIZE];
     loop {
         progress.control.checkpoint()?;
         let size = input
             .read(&mut buffer)
-            .map_err(|error| InstallError::io("无法读取示例文件", error))?;
+            .map_err(|error| InstallError::io("install.read_file", error))?;
         if size == 0 {
             break;
         }
         file.write_all(&buffer[..size])
-            .map_err(|error| InstallError::io("无法写入文件，请检查可用空间和写入权限", error))?;
+            .map_err(|error| InstallError::io("install.write_file", error))?;
         progress.written += size as u64;
         let percent = (progress.written * 100 / progress.total).min(99) as u8;
         progress.control.progress.store(percent, Ordering::Relaxed);
     }
     file.sync_all()
-        .map_err(|error| InstallError::io("无法保存示例文件", error))?;
+        .map_err(|error| InstallError::io("install.save_file", error))?;
     Ok(())
 }
 
@@ -387,9 +388,11 @@ impl Changes {
         let Err(cleanup) = self.rollback() else {
             return Err(error);
         };
-        let note = io_message("部分临时文件或目录未能清理，请检查安装目录", cleanup);
+        let note = io_message("install.cleanup", cleanup);
         Err(match error {
-            InstallError::Cancelled => InstallError::Failed(format!("安装已取消。\n{note}")),
+            InstallError::Cancelled => {
+                InstallError::Failed(format!("{}\n{note}", tr("page.cancelled")))
+            }
             InstallError::Directory(message) => {
                 InstallError::Directory(format!("{message}\n{note}"))
             }
@@ -409,10 +412,7 @@ impl Changes {
                 }
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
                 Err(error) => {
-                    return Err(InstallError::directory_io(
-                        "无法创建临时目录，请检查写入权限",
-                        error,
-                    ));
+                    return Err(InstallError::directory_io("install.create_temp", error));
                 }
             }
         }
@@ -479,6 +479,21 @@ mod tests {
         install(path, control, &std::env::current_exe().unwrap(), |_| Ok(()))
     }
 
+    fn check_sample_files(path: &Path) {
+        assert_eq!(
+            fs::read(path.join(SAMPLE_README)).unwrap(),
+            i18n::sample_readme()
+        );
+        assert_eq!(
+            fs::read(path.join(SAMPLE_IMAGE)).unwrap(),
+            &WELCOME_IMAGE[..]
+        );
+        assert_eq!(
+            fs::read_to_string(path.join(INSTALLED_LANGUAGE)).unwrap(),
+            i18n::snapshot()
+        );
+    }
+
     #[test]
     fn installs_complete_payload_and_preserves_existing_files() {
         let test = TestDirectory::new();
@@ -491,12 +506,7 @@ mod tests {
         let package = install_sample(&target, &control).unwrap();
 
         assert_eq!(control.progress.load(Ordering::Relaxed), 100);
-        for (name, bytes) in PAYLOAD {
-            assert_eq!(
-                fs::read(target.join(PACKAGE_DIR).join(name)).unwrap(),
-                *bytes
-            );
-        }
+        check_sample_files(&package.root);
         assert_eq!(fs::read(&existing).unwrap(), b"keep");
         assert!(package.executable().is_file());
         assert_eq!(Package::read(&package.root).unwrap().id, package.id);
@@ -513,7 +523,7 @@ mod tests {
         let mut changes = Changes::default();
         let executable = std::env::current_exe().unwrap();
         let (stage, _) = stage_package(&target, &control, &mut changes, &executable).unwrap();
-        assert!(stage.join("使用说明.txt").is_file());
+        assert!(stage.join(SAMPLE_README).is_file());
         assert_eq!(control.progress.load(Ordering::Relaxed), 99);
 
         control.cancel();
@@ -560,12 +570,7 @@ mod tests {
             );
         });
 
-        for (name, bytes) in PAYLOAD {
-            assert_eq!(
-                fs::read(target.join(PACKAGE_DIR).join(name)).unwrap(),
-                *bytes
-            );
-        }
+        check_sample_files(&target.join(PACKAGE_DIR));
         assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
     }
 

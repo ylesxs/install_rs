@@ -278,3 +278,20 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - Windows 10 22H2 作为验收基线。当前机器缺少 Windows 10 x86 和 x64 测试环境，需要补齐这两种系统的实际安装、启动及卸载验证。
 
 待用户确认后进入模块 8「国际化与语言配置」。
+
+## 2026-12-17 · 模块 8 · 国际化与语言配置
+
+**已完成，待用户验收。**
+
+### 交付内容
+
+- x86 和 x64 安装包均内置简体中文和英语。默认读取 Windows 显示语言，也可将 [配置示例](../install-rs.ini.example) 保存为 EXE 同目录的 `install-rs.ini`，通过 `language` 指定语言。[Windows 显示语言 API](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getuserdefaultuilanguage)
+- 可在安装包同目录的 `locales` 文件夹中添加 UTF-8 翻译，覆盖内置文本或补充语种。缺项使用同语种的内置文本，最终回退到简体中文。键名、占位符和法语配置示例见 [README](../README.md#界面语言)。
+- 安装各页、目录错误、取消确认和卸载提示及按钮使用所选语言。安装时保存语言资源供示例程序和卸载程序读取，安装包旁的配置被移走后也可使用。Windows 文件夹选择器的标题和确认按钮由安装器设置，其导航文字使用 Windows 显示语言。[Windows 任务对话框](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-taskdialogindirect)
+
+### 验证结果
+
+- x86 和 x64 各通过 22 项 Rust 测试、格式检查和 Clippy。覆盖内置翻译键和占位符、语言回退、保存和恢复语言，以及语言文件被占用时保留卸载入口并可重试。
+- 在 Windows 11 x64 实测两种架构的英文安装、目录错误提示、取消确认、示例启动和卸载，以及 125% 和 200% 跨屏布局。删除安装包旁的配置和翻译后，卸载仍使用英语并保留用户文件。
+- 在中文 Windows 上验证 `language=auto` 自动显示中文。以 `fr-FR` 验证外部翻译可替换窗口标题和按钮，缺项使用内置中文。
+- `target\distribution` 已更新 `InstallRs-0.1.0-windows-x86.exe`、`InstallRs-0.1.0-windows-x64.exe` 和各自的 SHA-256 文件，已核对架构、发布清单和哈希。Windows 10 x86 和 x64 实机验收仍待完成。

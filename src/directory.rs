@@ -19,6 +19,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging as win;
 use windows::core::{Error, GUID, HRESULT, PCWSTR, PWSTR, Result, w};
 
+use crate::i18n::{tr, wide};
 use crate::layout::scale;
 
 pub(crate) const EDIT_ID: u16 = 108;
@@ -34,15 +35,15 @@ pub(crate) enum DirectoryError {
 }
 
 impl DirectoryError {
-    pub(crate) fn message(self) -> PCWSTR {
-        match self {
-            Self::Empty => w!("请输入或浏览选择安装目录。"),
-            Self::AbsoluteRequired => w!("请输入完整的 Windows 路径，例如 C:\\Apps\\InstallRs。"),
-            Self::InvalidName => w!("路径包含 Windows 不支持的目录名称或字符。"),
-            Self::FileInPath => w!("路径中有文件，请选择一个目录。"),
-            Self::Inaccessible => w!("无法访问此路径或其上级目录，请检查后重试。"),
-            Self::PickerUnavailable => w!("无法打开目录选择器，请直接输入路径。"),
-        }
+    pub(crate) fn message(self) -> &'static str {
+        tr(match self {
+            Self::Empty => "directory.empty",
+            Self::AbsoluteRequired => "directory.absolute",
+            Self::InvalidName => "directory.invalid",
+            Self::FileInPath => "directory.file_in_path",
+            Self::Inaccessible => "directory.inaccessible",
+            Self::PickerUnavailable => "directory.picker_unavailable",
+        })
     }
 }
 
@@ -162,7 +163,7 @@ pub(crate) fn known_folder(folder: &GUID) -> Result<PathBuf> {
     // SAFETY: Query the current user's known folder. The shell allocates the returned string.
     unsafe {
         let raw = SHGetKnownFolderPath(folder, KNOWN_FOLDER_FLAG(0), None)?;
-        take_shell_path(raw).ok_or_else(|| Error::new(E_UNEXPECTED, "Windows 返回了空目录"))
+        take_shell_path(raw).ok_or_else(|| Error::new(E_UNEXPECTED, tr("directory.empty_known")))
     }
 }
 
@@ -180,7 +181,8 @@ pub(crate) fn browse(owner: HWND, current: &Path) -> Result<Option<PathBuf>> {
                 | FOS_PATHMUSTEXIST
                 | FOS_DONTADDTORECENT,
         )?;
-        dialog.SetTitle(w!("选择安装目录"))?;
+        dialog.SetTitle(wide("directory.choose"))?;
+        dialog.SetOkButtonLabel(wide("directory.choose_button"))?;
 
         if let Ok(current) = resolve(current) {
             let name = wide_path(&current.existing_parent);
@@ -201,7 +203,7 @@ pub(crate) fn browse(owner: HWND, current: &Path) -> Result<Option<PathBuf>> {
         let raw = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
         take_shell_path(raw)
             .map(Some)
-            .ok_or_else(|| Error::new(E_UNEXPECTED, "文件夹选择器返回了空路径"))
+            .ok_or_else(|| Error::new(E_UNEXPECTED, tr("directory.empty_chosen")))
     }
 }
 

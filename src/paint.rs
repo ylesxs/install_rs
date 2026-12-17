@@ -12,6 +12,7 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 use crate::WELCOME_IMAGE;
+use crate::i18n::{format_text, tr, wide};
 use crate::layout::{Button, Layout};
 use crate::wizard::{Outcome, Page};
 
@@ -30,7 +31,7 @@ impl Painter {
         let session = PaintSession::new()?;
         // SAFETY: The embedded bytes are valid for the call and are held by the stream.
         let stream = unsafe { SHCreateMemStream(Some(&WELCOME_IMAGE)) }
-            .ok_or_else(|| Error::new(E_FAIL, "无法读取欢迎页插画"))?;
+            .ok_or_else(|| Error::new(E_FAIL, tr("paint.load_art")))?;
 
         // SAFETY: Each constructor writes an owned object and the matching disposer is used.
         unsafe {
@@ -145,7 +146,7 @@ impl Painter {
         )?;
         self.draw_text(
             canvas,
-            w!("安装目录"),
+            wide("directory.label"),
             RECT {
                 top: layout.px(179),
                 bottom: layout.px(201),
@@ -560,7 +561,7 @@ impl<T> Resource<T> {
     ) -> Result<Self> {
         let mut ptr = null_mut();
         check(create(&mut ptr))?;
-        let raw = NonNull::new(ptr).ok_or_else(|| Error::new(E_FAIL, "GDI+ 对象创建失败"))?;
+        let raw = NonNull::new(ptr).ok_or_else(|| Error::new(E_FAIL, tr("paint.create_object")))?;
         Ok(Self { raw, dispose })
     }
 
@@ -580,6 +581,9 @@ fn check(status: gdi::Status) -> Result<()> {
     if status == gdi::Ok {
         Ok(())
     } else {
-        Err(Error::new(E_FAIL, format!("GDI+ 错误 {}", status.0)))
+        Err(Error::new(
+            E_FAIL,
+            format_text("paint.status", &[("code", &status.0)]),
+        ))
     }
 }

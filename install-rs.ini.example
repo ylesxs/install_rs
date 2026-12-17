@@ -1,0 +1,3 @@
+# InstallRs UI language. Save as install-rs.ini beside the installer.
+# Use auto, zh-CN, en-US, or a tag such as fr-FR for locales/fr-fr.ini.
+language=auto

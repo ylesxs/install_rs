@@ -19,9 +19,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging as win;
-use windows::core::{Error, HSTRING, PCWSTR, Result, w};
+use windows::core::{Error, HSTRING, Result, w};
 
 use crate::directory::{self, DirectoryEdit, DirectoryError, EDIT_ID};
+use crate::i18n::{self, DialogKind, show_dialog, tr, wide};
 use crate::install::{InstallError, InstallTask};
 use crate::integration::Package;
 use crate::layout::{Button, HEIGHT, Layout, TITLE_BAR_HEIGHT, WIDTH, scale};
@@ -70,7 +71,7 @@ pub(crate) fn run() -> Result<()> {
         let window = NativeWindow(win::CreateWindowExW(
             win::WS_EX_APPWINDOW,
             class.lpszClassName,
-            w!("安装向导"),
+            wide("app.title"),
             win::WS_CAPTION | win::WS_SYSMENU | win::WS_MINIMIZEBOX | win::WS_CLIPCHILDREN,
             work_area.left + (work_area.right - work_area.left - width) / 2,
             work_area.top + (work_area.bottom - work_area.top - height) / 2,
@@ -258,7 +259,7 @@ impl InstallerWindow {
         unsafe {
             for (kind, control) in buttons.all() {
                 if let Some(label) = kind.control_label(wizard) {
-                    let _ = win::SetWindowTextW(control, label);
+                    let _ = win::SetWindowTextW(control, &label);
                     let _ = win::ShowWindow(control, win::SW_SHOWNA);
                 } else {
                     let _ = win::ShowWindow(control, win::SW_HIDE);
@@ -371,19 +372,16 @@ impl InstallerWindow {
         }
     }
 
-    fn show_directory_error(&self, hwnd: HWND, message: PCWSTR) {
-        // SAFETY: The owner and its edit belong to this thread. The caller keeps the text live
-        // until the modal dialog returns.
-        unsafe {
-            win::MessageBoxW(
-                Some(hwnd),
-                message,
-                w!("安装目录"),
-                win::MB_OK | win::MB_ICONWARNING,
-            );
-            if let Some(edit) = self.directory.get() {
-                let _ = SetFocus(Some(edit.hwnd));
-            }
+    fn show_directory_error(&self, hwnd: HWND, message: &str) {
+        show_dialog(
+            Some(hwnd),
+            message,
+            tr("directory.label"),
+            DialogKind::Warning,
+        );
+        if let Some(edit) = self.directory.get() {
+            // SAFETY: The owner and its edit belong to this thread.
+            let _ = unsafe { SetFocus(Some(edit.hwnd)) };
         }
     }
 
@@ -392,15 +390,12 @@ impl InstallerWindow {
             return;
         }
 
-        // SAFETY: The installer window owns the modal dialog on this UI thread.
-        let confirmed = unsafe {
-            win::MessageBoxW(
-                Some(hwnd),
-                w!("安装尚未完成，是否要取消安装？"),
-                w!("取消安装"),
-                win::MB_YESNO | win::MB_DEFBUTTON2,
-            ) == win::IDYES
-        };
+        let confirmed = show_dialog(
+            Some(hwnd),
+            tr("dialog.cancel_prompt"),
+            tr("dialog.cancel_title"),
+            DialogKind::Confirm,
+        ) == win::IDYES;
 
         if let Some(task) = self.task.borrow().as_ref() {
             task.answer_cancel(confirmed);
@@ -462,8 +457,7 @@ impl InstallerWindow {
         self.wizard.set(wizard);
         self.apply(hwnd, action);
         if let Some(message) = directory_message.filter(|_| action != Action::None) {
-            let text = HSTRING::from(message);
-            self.show_directory_error(hwnd, PCWSTR(text.as_ptr()));
+            self.show_directory_error(hwnd, &message);
         }
     }
 
@@ -472,13 +466,15 @@ impl InstallerWindow {
         hwnd: HWND,
         timer: usize,
     ) -> std::result::Result<InstallTask, String> {
-        let edit = self.directory.get().ok_or("无法读取安装目录。")?;
+        let edit = self
+            .directory
+            .get()
+            .ok_or_else(|| tr("window.read_directory"))?;
         // SAFETY: The progress timer belongs to the installer window on this thread.
         if unsafe { win::SetTimer(Some(hwnd), timer, TIMER_INTERVAL_MS, None) } == 0 {
-            return Err("无法启动进度更新，请返回后重试。".to_owned());
+            return Err(tr("window.start_progress").to_owned());
         }
-        InstallTask::start(edit.path())
-            .map_err(|error| format!("无法启动后台安装任务（{error}）。"))
+        InstallTask::start(edit.path()).map_err(|error| i18n::error("window.start_task", error))
     }
 
     fn finish_installation(&self, hwnd: HWND, options: CompletionOptions) {
@@ -486,19 +482,16 @@ impl InstallerWindow {
             .package
             .borrow()
             .as_ref()
-            .ok_or_else(|| "无法读取已安装的示例包。".to_owned())
+            .ok_or_else(|| tr("window.read_package").to_owned())
             .and_then(|package| package.apply_choices(options));
         if let Err(error) = result {
-            let message = HSTRING::from(format!("{error}\n请检查权限或调整勾选后重试。"));
-            // SAFETY: The installer owns the dialog and the text stays live until it returns.
-            unsafe {
-                win::MessageBoxW(
-                    Some(hwnd),
-                    &message,
-                    w!("安装选项"),
-                    win::MB_OK | win::MB_ICONWARNING,
-                )
-            };
+            let message = format!("{error}\n{}", tr("dialog.check_options"));
+            show_dialog(
+                Some(hwnd),
+                &message,
+                tr("page.options"),
+                DialogKind::Warning,
+            );
             return;
         }
         self.apply(hwnd, Action::Close);

@@ -12,14 +12,12 @@ use std::time::{Duration, Instant};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MessageBoxW,
-    SW_SHOWNORMAL,
-};
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::Win32::UI::WindowsAndMessaging::{IDYES, SW_SHOWNORMAL};
+use windows::core::{PCWSTR, w};
 
 use crate::directory::{Apartment, wide_path};
-use crate::install::PAYLOAD;
+use crate::i18n::{self, DialogKind, INSTALLED_LANGUAGE, format_text, show_dialog, tr};
+use crate::install::{SAMPLE_IMAGE, SAMPLE_README, SAMPLE_RESOURCES};
 use crate::integration::{
     IntegrationResult, LAUNCH_ARGUMENT, PACKAGE_EXE, PACKAGE_ID, Package, REMOVE_ARGUMENT,
     UNINSTALL_KEY, shell_path, unique_id,
@@ -38,34 +36,47 @@ pub(crate) fn run_if_requested() -> Option<IntegrationResult> {
     if command.is_none() && !installed {
         return None;
     }
+    let mode = command.as_deref().and_then(OsStr::to_str);
+    if mode != Some(WORKER_ARGUMENT) {
+        let directory = image.as_ref().ok().and_then(|path| path.parent());
+        if let Some(root) = directory.filter(|_| installed) {
+            i18n::init_installed(root);
+        } else {
+            i18n::init_setup(directory);
+        }
+    }
     Some(
         image
-            .map_err(|error| format!("无法定位程序：{error}"))
-            .and_then(|image| match command.as_deref().and_then(OsStr::to_str) {
+            .map_err(|error| i18n::error("maintenance.locate_program", error))
+            .and_then(|image| match mode {
                 Some(WORKER_ARGUMENT) => {
-                    let root = args.next().ok_or("缺少待卸载目录。")?;
-                    let id = args.next().ok_or("缺少安装标识。")?;
+                    let root = args.next().ok_or_else(|| tr("maintenance.missing_root"))?;
+                    let id = args.next().ok_or_else(|| tr("maintenance.missing_id"))?;
                     run_worker(&image, Path::new(&root), &id)
                 }
                 Some(REMOVE_ARGUMENT) => ask_to_uninstall(&image),
                 Some(LAUNCH_ARGUMENT) | None if installed => open_sample(&image),
-                _ => Err("无法识别示例程序的启动参数。".to_owned()),
+                _ => Err(tr("maintenance.unknown_argument").to_owned()),
             }),
     )
 }
 
 fn installed_package(image: &Path) -> IntegrationResult<Package> {
     if image.file_name() != Some(OsStr::new(PACKAGE_EXE)) {
-        return Err("请从已安装的示例程序打开此操作。".to_owned());
+        return Err(tr("maintenance.require_install").to_owned());
     }
-    Package::read(image.parent().ok_or("无法定位示例包。")?)
+    Package::read(
+        image
+            .parent()
+            .ok_or_else(|| tr("maintenance.find_package"))?,
+    )
 }
 
 fn open_sample(image: &Path) -> IntegrationResult {
     let package = installed_package(image)?;
-    let readme = wide_path(&shell_path(&package.root.join("使用说明.txt")));
+    let readme = wide_path(&shell_path(&package.root.join(SAMPLE_README)));
     let _apartment =
-        Apartment::enter().map_err(|error| format!("无法初始化文件打开组件：{error}"))?;
+        Apartment::enter().map_err(|error| i18n::error("maintenance.init_open", error))?;
     // SAFETY: The file path buffer is NUL-terminated and kept alive during the Shell call.
     let opened = unsafe {
         ShellExecuteW(
@@ -80,9 +91,9 @@ fn open_sample(image: &Path) -> IntegrationResult {
     if opened.0 as isize > 32 {
         Ok(())
     } else {
-        Err(format!(
-            "无法打开示例说明（Shell 错误 {}）。",
-            opened.0 as isize
+        Err(format_text(
+            "maintenance.open_failed",
+            &[("code", &(opened.0 as isize))],
         ))
     }
 }
@@ -90,32 +101,25 @@ fn open_sample(image: &Path) -> IntegrationResult {
 fn ask_to_uninstall(image: &Path) -> IntegrationResult {
     let package = installed_package(image)?;
     package.registration(UNINSTALL_KEY)?;
-    let message = HSTRING::from(format!(
-        "是否卸载此示例包？\n\n{}",
+    let message = format!(
+        "{}\n\n{}",
+        tr("uninstall.confirm"),
         shell_path(&package.root).display()
-    ));
-    // SAFETY: The caption and message live through the confirmation dialog.
-    let answer = unsafe {
-        MessageBoxW(
-            None,
-            &message,
-            w!("卸载 InstallRs 示例"),
-            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-        )
-    };
+    );
+    let answer = show_dialog(None, &message, &uninstall_title(), DialogKind::Confirm);
     if answer != IDYES {
         return Ok(());
     }
 
     let temp = std::env::temp_dir()
         .canonicalize()
-        .map_err(|error| format!("无法打开当前用户的临时目录：{error}"))?;
+        .map_err(|error| i18n::error("uninstall.open_temp", error))?;
     let helper = temp.join(format!(
         "{}{}.exe",
         worker_prefix(&package.id),
         unique_id()?
     ));
-    copy_new(image, &helper).map_err(|error| format!("无法准备卸载程序：{error}"))?;
+    copy_new(image, &helper).map_err(|error| i18n::error("uninstall.prepare", error))?;
     let started = Command::new(&helper)
         .arg(WORKER_ARGUMENT)
         .arg(&package.root)
@@ -123,9 +127,13 @@ fn ask_to_uninstall(image: &Path) -> IntegrationResult {
         .spawn();
     if let Err(error) = started {
         let _ = fs::remove_file(&helper);
-        return Err(format!("无法启动卸载程序：{error}"));
+        return Err(i18n::error("uninstall.start", error));
     }
     Ok(())
+}
+
+fn uninstall_title() -> String {
+    format_text("uninstall.title", &[("product", &tr("app.display_name"))])
 }
 
 fn worker_prefix(id: &str) -> String {
@@ -136,13 +144,13 @@ fn run_worker(image: &Path, root: &Path, id: &OsStr) -> IntegrationResult {
     let id = id
         .to_str()
         .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .ok_or("卸载程序收到的安装标识无效。")?;
+        .ok_or_else(|| tr("uninstall.invalid_id"))?;
     let temp = std::env::temp_dir()
         .canonicalize()
-        .map_err(|error| format!("无法打开当前用户的临时目录：{error}"))?;
+        .map_err(|error| i18n::error("uninstall.open_temp", error))?;
     let image = image
         .canonicalize()
-        .map_err(|error| format!("无法定位卸载程序：{error}"))?;
+        .map_err(|error| i18n::error("uninstall.find_image", error))?;
     let is_worker = image
         .file_name()
         .and_then(OsStr::to_str)
@@ -154,31 +162,26 @@ fn run_worker(image: &Path, root: &Path, id: &OsStr) -> IntegrationResult {
                 })
         });
     if image.parent() != Some(temp.as_path()) || !is_worker {
-        return Err("卸载程序的临时路径或安装标识无效。".to_owned());
+        return Err(tr("uninstall.invalid_worker").to_owned());
     }
 
     let cleanup = delete_worker_on_exit(&image);
+    i18n::init_installed(root);
     let package = Package::read(root)?;
     if package.id != id {
-        return Err("卸载程序与示例包的安装标识不匹配。".to_owned());
+        return Err(tr("uninstall.id_mismatch").to_owned());
     }
     uninstall(&package, UNINSTALL_KEY, &image)?;
-    let message = HSTRING::from(match cleanup {
-        Ok(()) => "示例包已卸载。".to_owned(),
+    let message = match cleanup {
+        Ok(()) => tr("uninstall.done").to_owned(),
         Err(error) => format!(
-            "示例包已卸载。临时卸载程序无法自动清理：{error}\n{}",
+            "{}\n{}\n{}",
+            tr("uninstall.done"),
+            i18n::error("uninstall.worker_cleanup", error),
             image.display()
         ),
-    });
-    // SAFETY: The result string lives until the dialog returns.
-    unsafe {
-        MessageBoxW(
-            None,
-            &message,
-            w!("卸载 InstallRs 示例"),
-            MB_OK | MB_ICONINFORMATION,
-        )
     };
+    show_dialog(None, &message, &uninstall_title(), DialogKind::Information);
     Ok(())
 }
 
@@ -187,21 +190,17 @@ pub(crate) fn uninstall(package: &Package, parent_key: &str, helper: &Path) -> I
     let key = package.registration(parent_key)?;
     package.remove_links(&key)?;
 
-    let resources = package.root.join("资源");
+    let resources = package.root.join(SAMPLE_RESOURCES);
     let owns_resources = match resources.symlink_metadata() {
         Ok(metadata) => {
             metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
         }
         Err(error) if error.kind() == ErrorKind::NotFound => false,
-        Err(error) => return Err(format!("无法访问示例资源：{error}")),
+        Err(error) => return Err(i18n::error("uninstall.access_resources", error)),
     };
-    for (name, _) in PAYLOAD {
-        let file = package.root.join(name);
-        if file.parent() == Some(package.root.as_path()) || owns_resources {
-            remove_sample_file(&file)?;
-        }
-    }
+    remove_sample_file(&package.root.join(SAMPLE_README))?;
     if owns_resources {
+        remove_sample_file(&package.root.join(SAMPLE_IMAGE))?;
         remove_empty(&resources)?;
     }
 
@@ -209,15 +208,36 @@ pub(crate) fn uninstall(package: &Package, parent_key: &str, helper: &Path) -> I
     // handles to close before removing the installed executable.
     remove_launcher(&package.executable())?;
     drop(key);
-    if let Err(error) = package.unregister_at(parent_key) {
+    if let Err(error) = unregister_with_language(package, parent_key) {
         return match copy_new(helper, &package.executable()) {
             Ok(()) => Err(error),
-            Err(restore) => Err(format!("{error}\n无法恢复卸载入口程序：{restore}")),
+            Err(restore) => Err(format!(
+                "{error}\n{}",
+                i18n::error("uninstall.restore_launcher", restore)
+            )),
         };
     }
     drop(lock);
     remove_sample_file(&package.root.join(PACKAGE_ID))?;
     remove_empty(&package.root)
+}
+
+fn unregister_with_language(package: &Package, parent_key: &str) -> IntegrationResult {
+    let path = package.root.join(INSTALLED_LANGUAGE);
+    let saved_language = fs::read(&path).ok();
+    remove_sample_file(&path)?;
+    package.unregister_at(parent_key).map_err(|error| {
+        if let Some(language) = saved_language
+            && let Err(restore) = write_new(&mut language.as_slice(), &path)
+        {
+            format!(
+                "{error}\n{}",
+                i18n::error("uninstall.restore_language", restore)
+            )
+        } else {
+            error
+        }
+    })
 }
 
 fn remove_sample_file(path: &Path) -> IntegrationResult {
@@ -226,11 +246,19 @@ fn remove_sample_file(path: &Path) -> IntegrationResult {
             if metadata.is_file()
                 && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 =>
         {
-            fs::remove_file(path).map_err(|error| format!("无法删除 {}：{error}", path.display()))
+            fs::remove_file(path).map_err(|error| {
+                format_text(
+                    "uninstall.remove_file",
+                    &[("path", &path.display()), ("error", &error)],
+                )
+            })
         }
         Ok(_) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("无法检查 {}：{error}", path.display())),
+        Err(error) => Err(format_text(
+            "uninstall.inspect_file",
+            &[("path", &path.display()), ("error", &error)],
+        )),
     }
 }
 
@@ -245,7 +273,10 @@ fn remove_empty(path: &Path) -> IntegrationResult {
         {
             Ok(())
         }
-        Err(error) => Err(format!("无法清理目录 {}：{error}", path.display())),
+        Err(error) => Err(format_text(
+            "uninstall.remove_directory",
+            &[("path", &path.display()), ("error", &error)],
+        )),
     }
 }
 
@@ -260,18 +291,21 @@ fn remove_launcher(path: &Path) -> IntegrationResult {
             {
                 thread::sleep(Duration::from_millis(50));
             }
-            Err(error) => return Err(format!("无法删除示例程序，请关闭示例程序后重试：{error}")),
+            Err(error) => return Err(i18n::error("uninstall.remove_launcher", error)),
         }
     }
 }
 
 fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
-    let mut source = File::open(source)?;
+    write_new(&mut File::open(source)?, target)
+}
+
+fn write_new(source: &mut impl io::Read, target: &Path) -> io::Result<()> {
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(target)?;
-    let result = io::copy(&mut source, &mut output).and_then(|_| output.sync_all());
+    let result = io::copy(source, &mut output).and_then(|_| output.sync_all());
     drop(output);
     if result.is_err() {
         let _ = fs::remove_file(target);
