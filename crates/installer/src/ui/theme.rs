@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::ptr::from_mut;
 
@@ -44,15 +45,40 @@ impl Theme {
             Self::Light
         }
     }
+}
 
-    pub(crate) fn palette(self) -> &'static Palette {
-        match self {
-            Self::Light => &LIGHT,
-            Self::Dark => &DARK,
+#[derive(Clone, Copy)]
+pub(crate) struct ThemeColors {
+    light: Palette,
+    dark: Palette,
+}
+
+impl Default for ThemeColors {
+    fn default() -> Self {
+        Self {
+            light: LIGHT,
+            dark: DARK,
         }
     }
 }
 
+impl ThemeColors {
+    pub(crate) fn from_entries(entries: &BTreeMap<String, String>) -> Self {
+        let mut colors = Self::default();
+        colors.light.apply_entries("light", entries);
+        colors.dark.apply_entries("dark", entries);
+        colors
+    }
+
+    pub(crate) fn palette(&self, theme: Theme) -> &Palette {
+        match theme {
+            Theme::Light => &self.light,
+            Theme::Dark => &self.dark,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct Palette {
     pub(crate) background: [u32; 2],
     pub(crate) text: u32,
@@ -67,13 +93,63 @@ pub(crate) struct Palette {
     pub(crate) accent: u32,
     pub(crate) accent_hover: u32,
     pub(crate) accent_pressed: u32,
+    pub(crate) accent_text: u32,
     pub(crate) secondary: u32,
     pub(crate) secondary_active: u32,
     pub(crate) checkbox_border: u32,
+    pub(crate) checkbox_tick: u32,
     pub(crate) caption_icon: u32,
     pub(crate) minimize_active: u32,
     pub(crate) close_active: u32,
     pub(crate) close_active_icon: u32,
+}
+
+impl Palette {
+    fn apply_entries(&mut self, theme: &str, entries: &BTreeMap<String, String>) {
+        let [background_top, background_bottom] = &mut self.background;
+        for (name, target) in [
+            ("background_top", background_top),
+            ("background_bottom", background_bottom),
+            ("text", &mut self.text),
+            ("detail_text", &mut self.detail_text),
+            ("control_text", &mut self.control_text),
+            ("error_text", &mut self.error_text),
+            ("field", &mut self.field),
+            ("field_border", &mut self.field_border),
+            ("field_focus", &mut self.field_focus),
+            ("progress_track", &mut self.progress_track),
+            ("progress_fill", &mut self.progress_fill),
+            ("accent", &mut self.accent),
+            ("accent_hover", &mut self.accent_hover),
+            ("accent_pressed", &mut self.accent_pressed),
+            ("accent_text", &mut self.accent_text),
+            ("secondary", &mut self.secondary),
+            ("secondary_active", &mut self.secondary_active),
+            ("checkbox_border", &mut self.checkbox_border),
+            ("checkbox_tick", &mut self.checkbox_tick),
+            ("caption_icon", &mut self.caption_icon),
+            ("minimize_active", &mut self.minimize_active),
+            ("close_active", &mut self.close_active),
+            ("close_active_icon", &mut self.close_active_icon),
+        ] {
+            if let Some(color) = entries
+                .get(&format!("theme.{theme}.{name}"))
+                .and_then(|value| parse_color(value))
+            {
+                *target = color;
+            }
+        }
+    }
+}
+
+fn parse_color(value: &str) -> Option<u32> {
+    let rgb = value.strip_prefix('#')?;
+    if rgb.len() != 6 || !rgb.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(rgb, 16)
+        .ok()
+        .map(|rgb| 0xff000000 | rgb)
 }
 
 const LIGHT: Palette = Palette {
@@ -90,9 +166,11 @@ const LIGHT: Palette = Palette {
     accent: 0xff465bd7,
     accent_hover: 0xff3b50c7,
     accent_pressed: 0xff3044ad,
+    accent_text: 0xffffffff,
     secondary: 0xffedf1fa,
     secondary_active: 0xffe2e8f6,
     checkbox_border: 0xff76839c,
+    checkbox_tick: 0xffffffff,
     caption_icon: 0xff4a566e,
     minimize_active: 0xffe4eaf6,
     close_active: 0xfffce7ec,
@@ -113,9 +191,11 @@ const DARK: Palette = Palette {
     accent: 0xff495dd5,
     accent_hover: 0xff4356c2,
     accent_pressed: 0xff3849ae,
+    accent_text: 0xffffffff,
     secondary: 0xff2d3851,
     secondary_active: 0xff3b4866,
     checkbox_border: 0xff8395b7,
+    checkbox_tick: 0xffffffff,
     caption_icon: 0xffc6d1e8,
     minimize_active: 0xff39445f,
     close_active: 0xff632e3f,
@@ -210,4 +290,34 @@ unsafe extern "system" fn notify_window(
             LPARAM(0),
         )
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use install_rs_bundle::parse_config;
+
+    use super::*;
+
+    #[test]
+    fn theme_colors_apply_valid_overrides_to_each_palette_independently() {
+        let entries = parse_config(
+            "theme.light.background_top=#aBc012\n\
+             theme.light.background_bottom=#12345\n\
+             theme.light.accent_text=#+3356A\n\
+             theme.dark.progress_fill=#73FE9A\n\
+             theme.dark.checkbox_tick=#010203\n\
+             theme.dark.accent=#FF112233",
+        );
+        let colors = ThemeColors::from_entries(&entries);
+        let light = colors.palette(Theme::Light);
+        let dark = colors.palette(Theme::Dark);
+
+        assert_eq!(light.background, [0xffabc012, LIGHT.background[1]]);
+        assert_eq!(light.accent_text, LIGHT.accent_text);
+        assert_eq!(light.progress_fill, LIGHT.progress_fill);
+        assert_eq!(dark.background, DARK.background);
+        assert_eq!(dark.progress_fill, 0xff73fe9a);
+        assert_eq!(dark.checkbox_tick, 0xff010203);
+        assert_eq!(dark.accent, DARK.accent);
+    }
 }

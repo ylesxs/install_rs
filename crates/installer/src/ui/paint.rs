@@ -21,8 +21,6 @@ use crate::ui::slideshow::{SlideFrame, frame_at};
 use crate::ui::theme::Palette;
 use crate::ui::wizard::{Outcome, Page};
 
-const ACCENT_TEXT: u32 = 0xffffffff;
-
 pub(crate) struct Painter {
     image: Picture,
     slides: Vec<Picture>,
@@ -278,7 +276,7 @@ impl Painter {
                             (false, true) => palette.accent_hover,
                             _ => palette.accent,
                         };
-                        (accent, ACCENT_TEXT)
+                        (accent, palette.accent_text)
                     } else if pressed || hovered {
                         (palette.secondary_active, palette.control_text)
                     } else {
@@ -380,7 +378,7 @@ impl Painter {
                     (x - offset, y, bend.0, bend.1),
                     (bend.0, bend.1, x + offset, y - layout.px(3)),
                 ],
-                ACCENT_TEXT,
+                palette.checkbox_tick,
             )?;
         } else {
             canvas.rounded_rect(bounds(7), layout.px(2), palette.field)?;

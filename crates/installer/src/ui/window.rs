@@ -34,7 +34,7 @@ use crate::installation::maintenance::{Removal, RemovalTask, uninstall_title};
 use crate::ui::layout::{Button, Layout, TITLE_BAR_HEIGHT, WIDTH, scale, window_height};
 use crate::ui::paint::Painter;
 use crate::ui::slideshow::SlideFrame;
-use crate::ui::theme::{Theme, ThemeWatch, WM_APP_THEME_CHANGED, color_ref};
+use crate::ui::theme::{Palette, Theme, ThemeColors, ThemeWatch, WM_APP_THEME_CHANGED, color_ref};
 use crate::ui::wizard::{Action, CompletionOptions, Flow, Outcome, Page, Wizard};
 
 const TIMER_INTERVAL_MS: u32 = 80;
@@ -71,6 +71,7 @@ pub(crate) fn run(
             bundle,
             slideshow_start: Cell::new(None),
             slide_frame: Cell::new(None),
+            colors: config.colors,
             theme: Cell::new(Theme::system()),
             theme_watch: RefCell::new(None),
             dpi: Cell::new(dpi),
@@ -247,6 +248,7 @@ struct WizardWindow {
     bundle: Option<Arc<Bundle>>,
     slideshow_start: Cell<Option<Instant>>,
     slide_frame: Cell<Option<SlideFrame>>,
+    colors: ThemeColors,
     theme: Cell<Theme>,
     theme_watch: RefCell<Option<ThemeWatch>>,
     dpi: Cell<u32>,
@@ -260,6 +262,10 @@ struct WizardWindow {
 }
 
 impl WizardWindow {
+    fn palette(&self) -> &Palette {
+        self.colors.palette(self.theme.get())
+    }
+
     fn refresh_theme(&self, hwnd: HWND) {
         let theme = Theme::system();
         if self.theme.replace(theme) != theme {
@@ -757,7 +763,7 @@ unsafe extern "system" fn window_proc(
                         detail.as_ref(),
                         state.removal.as_ref().map(|removal| &removal.location),
                         state.slide_frame.get(),
-                        state.theme.get().palette(),
+                        state.palette(),
                     );
                 }
                 let _ = EndPaint(hwnd, &paint);
@@ -770,13 +776,9 @@ unsafe extern "system" fn window_proc(
                     && let Some(layout) = state.layout(hwnd)
                 {
                     let hovered = win::GetWindowLongPtrW(item.hwndItem, win::GWLP_USERDATA) != 0;
-                    let _ = state.painter.button(
-                        item,
-                        layout,
-                        button,
-                        hovered,
-                        state.theme.get().palette(),
-                    );
+                    let _ = state
+                        .painter
+                        .button(item, layout, button, hovered, state.palette());
                     return LRESULT(1);
                 }
             }
@@ -787,7 +789,7 @@ unsafe extern "system" fn window_proc(
                     .is_some_and(|edit| edit.hwnd.0 as isize == lparam.0) =>
             {
                 let dc = HDC(wparam.0 as *mut _);
-                let palette = state.theme.get().palette();
+                let palette = state.palette();
                 let background = color_ref(palette.field);
                 SetTextColor(dc, color_ref(palette.text));
                 SetBkColor(dc, background);

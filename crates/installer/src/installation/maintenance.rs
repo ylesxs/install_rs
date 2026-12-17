@@ -177,6 +177,11 @@ fn run_worker(image: &Path, root: &Path, id: &OsStr) -> IntegrationResult {
         return Err(tr("uninstall.id_mismatch").to_owned());
     }
     let location = HSTRING::from(shell_path(&package.root).to_string_lossy().as_ref());
+    let config = package
+        .receipt
+        .as_ref()
+        .map(|receipt| SetupConfig::parse(&receipt.index.config))
+        .unwrap_or_default();
     window::run(
         Some(Removal {
             package,
@@ -184,7 +189,7 @@ fn run_worker(image: &Path, root: &Path, id: &OsStr) -> IntegrationResult {
             location,
             cleanup_warning,
         }),
-        &SetupConfig::default(),
+        &config,
         None,
     )
     .map_err(|error| i18n::error("uninstall.open_window", error))

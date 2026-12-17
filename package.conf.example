@@ -18,3 +18,54 @@ language=auto
 # welcome_image=images/welcome.png
 # progress_images=slides/01.png|slides/02.jpg
 progress_interval_ms=3000
+
+# 自绘界面配色，使用 #RRGGBB。以下浅色、深色值为内置默认方案。
+# 浅色
+theme.light.background_top=#EDF2FF
+theme.light.background_bottom=#FFFFFF
+theme.light.text=#192337
+theme.light.detail_text=#626D83
+theme.light.control_text=#455372
+theme.light.error_text=#A43950
+theme.light.accent=#465BD7
+theme.light.accent_hover=#3B50C7
+theme.light.accent_pressed=#3044AD
+theme.light.accent_text=#FFFFFF
+theme.light.secondary=#EDF1FA
+theme.light.secondary_active=#E2E8F6
+theme.light.progress_track=#E3E9F5
+theme.light.progress_fill=#465BD7
+theme.light.field=#FFFFFF
+theme.light.field_border=#D5DEF0
+theme.light.field_focus=#7187E4
+theme.light.checkbox_border=#76839C
+theme.light.checkbox_tick=#FFFFFF
+theme.light.caption_icon=#4A566E
+theme.light.minimize_active=#E4EAF6
+theme.light.close_active=#FCE7EC
+theme.light.close_active_icon=#AE2E49
+
+# 深色
+theme.dark.background_top=#222B43
+theme.dark.background_bottom=#141925
+theme.dark.text=#EEF2FF
+theme.dark.detail_text=#AEBAD3
+theme.dark.control_text=#D7E0F4
+theme.dark.error_text=#FF98A8
+theme.dark.accent=#495DD5
+theme.dark.accent_hover=#4356C2
+theme.dark.accent_pressed=#3849AE
+theme.dark.accent_text=#FFFFFF
+theme.dark.secondary=#2D3851
+theme.dark.secondary_active=#3B4866
+theme.dark.progress_track=#343F57
+theme.dark.progress_fill=#9FADFF
+theme.dark.field=#20283A
+theme.dark.field_border=#5B6989
+theme.dark.field_focus=#96A7FF
+theme.dark.checkbox_border=#8395B7
+theme.dark.checkbox_tick=#FFFFFF
+theme.dark.caption_icon=#C6D1E8
+theme.dark.minimize_active=#39445F
+theme.dark.close_active=#632E3F
+theme.dark.close_active_icon=#FFBEC9

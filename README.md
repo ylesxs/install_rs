@@ -82,6 +82,26 @@ npx install-rs-pack --resources .\resources --config .\package.conf --output .\o
 
 安装和卸载向导跟随 Windows「设置 → 个性化 → 颜色」中的应用模式，使用整窗渐变背景。启动时使用当前浅色或深色配色，运行中切换会立即更新向导页面和控件，保留正在填写的内容及进度。读取不到应用模式时使用浅色。Windows 文件夹选择器和原生提示框由系统绘制。[Windows 应用颜色设置](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common#personalization---colors)
 
+在 `package.conf` 中用 `theme.light.` 或 `theme.dark.` 开头的键修改自绘界面颜色，颜色值用 `#RRGGBB`。打包时颜色配置随 EXE 嵌入，卸载沿用安装时保存的配色。省略某一项或颜色值无法识别时，该项使用当前模式的内置值。已有浅色和深色方案的完整默认值见 [配置示例](package.conf.example)。
+
+```ini
+theme.light.background_top=#E8FFF5
+theme.light.background_bottom=#FFFFFF
+theme.light.accent=#067A56
+theme.light.progress_track=#D9F3E9
+theme.light.progress_fill=#159270
+```
+
+| 配色部分 | `theme.light.` 或 `theme.dark.` 后的键 |
+| --- | --- |
+| 窗口渐变 | `background_top`、`background_bottom` |
+| 主按钮 | `accent`、`accent_hover`、`accent_pressed`、`accent_text` |
+| 次按钮及浏览按钮 | `secondary`、`secondary_active`、`control_text` |
+| 进度条 | `progress_track`、`progress_fill`，其中进度百分比也使用 `progress_fill` |
+| 界面文字 | `text`、`detail_text`、`error_text` |
+| 目录输入框和复选框 | `field`、`field_border`、`field_focus`、`checkbox_border`、`checkbox_tick`。勾选时用 `accent` 作底色 |
+| 标题栏按钮 | `caption_icon`、`minimize_active`、`close_active`、`close_active_icon` |
+
 ## 界面语言
 
 安装器默认根据 Windows 显示语言选择翻译。打包时在 `package.conf` 中设置 `language`，并将自定义翻译放在资源目录的 `locales` 下。
@@ -157,7 +177,7 @@ install-rs-pack --help
 
 ## 验证状态
 
-x86 和 x64 构建各通过 32 项 Rust 测试及 Clippy 检查。在 Windows 11 x64 上用 CLI 生成两种架构的单文件包，移走打包输入后验证了内嵌翻译、主插画和进度图片、安装文件哈希、默认路径、应用入口和产品信息登记。重复使用同一产品标识时验证了安装回滚，卸载时验证了用户文件保留。
+x86 和 x64 构建各通过 33 项 Rust 测试及 Clippy 检查。在 Windows 11 x64 上用 CLI 生成两种架构的单文件包，移走打包输入后验证了内嵌翻译、配色、主插画和进度图片、安装文件哈希、默认路径、应用入口和产品信息登记。重复使用同一产品标识时验证了安装回滚，卸载时验证了用户文件保留及配色继承。
 
 已在 Windows 11 x64 从 npm 归档离线安装打包器，并通过其命令打包、安装和卸载 x86 与 x64 应用。GitHub 托管运行及 npm 发布待配置后验证。
 

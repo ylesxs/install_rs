@@ -2,11 +2,14 @@ use std::time::Duration;
 
 use install_rs_bundle::{Bundle, parse_config};
 
+use crate::ui::theme::ThemeColors;
+
 #[derive(Default)]
 pub(crate) struct SetupConfig {
     pub(crate) language: Option<String>,
     pub(crate) welcome_image: Option<String>,
     pub(crate) slideshow: SlideshowConfig,
+    pub(crate) colors: ThemeColors,
 }
 
 pub(crate) struct SlideshowConfig {
@@ -30,7 +33,7 @@ impl SetupConfig {
             .unwrap_or_default()
     }
 
-    fn parse(input: &str) -> Self {
+    pub(crate) fn parse(input: &str) -> Self {
         let mut entries = parse_config(input);
         let mut slideshow = SlideshowConfig::default();
         if let Some(images) = entries.get("progress_images") {
@@ -52,6 +55,7 @@ impl SetupConfig {
             language: entries.remove("language"),
             welcome_image: entries.remove("welcome_image"),
             slideshow,
+            colors: ThemeColors::from_entries(&entries),
         }
     }
 }

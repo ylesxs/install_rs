@@ -3,7 +3,7 @@ use std::io::{self, ErrorKind};
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 
-use install_rs_bundle::{Bundle, Entry, Index, RECEIPT, Settings};
+use install_rs_bundle::{Bundle, Entry, Index, RECEIPT, Settings, parse_config};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 const HEADER: &[u8] = b"InstallRs receipt 1\n";
@@ -33,6 +33,14 @@ impl Receipt {
                 config.push_str(key);
                 config.push('=');
                 config.push_str(value);
+                config.push('\n');
+            }
+        }
+        for (key, value) in parse_config(&bundle.index.config) {
+            if key.starts_with("theme.light.") || key.starts_with("theme.dark.") {
+                config.push_str(&key);
+                config.push('=');
+                config.push_str(&value);
                 config.push('\n');
             }
         }
