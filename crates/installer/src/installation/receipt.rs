@@ -62,20 +62,16 @@ impl Receipt {
         Ok(output)
     }
 
-    pub(crate) fn read(root: &Path) -> io::Result<Option<Self>> {
+    pub(crate) fn read(root: &Path) -> io::Result<Self> {
         let path = root.join(RECEIPT);
-        let metadata = match path.symlink_metadata() {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
+        let metadata = path.symlink_metadata()?;
         if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
                 "invalid installation receipt file",
             ));
         }
-        Self::decode(&fs::read(path)?).map(Some)
+        Self::decode(&fs::read(path)?)
     }
 
     fn decode(bytes: &[u8]) -> io::Result<Self> {

@@ -136,9 +136,8 @@ pub(crate) fn run(
         );
 
         let buttons = Buttons::new(window.0, instance)?;
-        if flow == Flow::Install {
-            let settings = state.bundle.as_ref().map(|bundle| &bundle.settings);
-            let directory = DirectoryEdit::new(window.0, instance, dpi, settings)?;
+        if let Some(bundle) = &state.bundle {
+            let directory = DirectoryEdit::new(window.0, instance, dpi, &bundle.settings)?;
             win::SetWindowPos(
                 directory.hwnd,
                 Some(buttons.get(Button::CaptionClose)),
@@ -638,7 +637,11 @@ impl WizardWindow {
             .directory
             .get()
             .ok_or_else(|| tr("window.read_directory"))?;
-        InstallTask::start(edit.path(), self.bundle.clone())
+        let bundle = self
+            .bundle
+            .clone()
+            .ok_or_else(|| tr("app.missing_bundle").to_owned())?;
+        InstallTask::start(edit.path(), bundle)
             .map(Task::Install)
             .map_err(|error| i18n::error("window.start_task", error))
     }

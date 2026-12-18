@@ -35,6 +35,8 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
 
+验证打包时通过 `scripts/verify-cli.ps1 -Cli <打包器路径>` 检查 CLI 生成的两种架构安装包。实测安装和卸载时使用 CLI 生成的 EXE。
+
 涉及界面时，核对受影响页面的键盘操作和 DPI 布局。涉及安装或卸载时，用临时安装目录核对重试、清理和已有文件保留。涉及发布时，使用 [README](README.md) 中的打包入口，并在开发记录中填写实测系统、显示缩放和待验收项。
 
 验证 32 位构建时，在面向 x86 目标的开发人员 PowerShell 中运行 `cargo test --workspace --locked --target i686-pc-windows-msvc`。

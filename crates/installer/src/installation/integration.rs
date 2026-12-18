@@ -6,7 +6,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
-use install_rs_bundle::{LAUNCHER, MARKER, UNINSTALLER_EXE};
+use install_rs_bundle::{MARKER, UNINSTALLER_EXE};
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_DELETE, MoveFileW,
@@ -25,12 +25,9 @@ use crate::installation::directory::{Apartment, known_folder, wide_path};
 use crate::installation::receipt::Receipt;
 use crate::ui::wizard::{CompletionOption, CompletionOptions};
 
-const SHORTCUT_NAME: &str = "InstallRs 示例";
-pub(crate) const PACKAGE_DIR: &str = "示例包";
-pub(crate) const PACKAGE_EXE: &str = LAUNCHER;
 pub(crate) const PACKAGE_ID: &str = MARKER;
 pub(crate) const REMOVE_ARGUMENT: &str = "--uninstall";
-pub(crate) const LAUNCH_ARGUMENT: &str = "--open-sample";
+pub(crate) const LAUNCH_ARGUMENT: &str = "--open-app";
 pub(crate) const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
 pub(crate) type IntegrationResult<T = ()> = Result<T, String>;
@@ -38,15 +35,15 @@ pub(crate) type IntegrationResult<T = ()> = Result<T, String>;
 pub(crate) struct Package {
     pub(crate) root: PathBuf,
     pub(crate) id: String,
-    pub(crate) receipt: Option<Box<Receipt>>,
+    pub(crate) receipt: Box<Receipt>,
 }
 
 impl Package {
-    pub(crate) fn new(root: PathBuf) -> IntegrationResult<Self> {
+    pub(crate) fn new(root: PathBuf, receipt: Receipt) -> IntegrationResult<Self> {
         Ok(Self {
             root,
             id: unique_id()?,
-            receipt: None,
+            receipt: Box::new(receipt),
         })
     }
 
@@ -61,9 +58,7 @@ impl Package {
             .map_err(|error| i18n::error("package.locate", error))?;
         let receipt =
             Receipt::read(&root).map_err(|error| i18n::error("package.read_receipt", error))?;
-        let folder = receipt.as_ref().map_or(PACKAGE_DIR, |receipt| {
-            receipt.settings.install_folder.as_str()
-        });
+        let folder = &receipt.settings.install_folder;
         if root.file_name() != Some(OsStr::new(folder)) {
             return Err(tr("package.moved").to_owned());
         }
@@ -77,17 +72,12 @@ impl Package {
         Ok(Self {
             root,
             id,
-            receipt: receipt.map(Box::new),
+            receipt: Box::new(receipt),
         })
     }
 
     pub(crate) fn executable(&self) -> PathBuf {
-        let executable = if self.receipt.is_some() {
-            UNINSTALLER_EXE
-        } else {
-            PACKAGE_EXE
-        };
-        self.root.join(executable)
+        self.root.join(UNINSTALLER_EXE)
     }
 
     fn uninstall_command(&self) -> OsString {
@@ -150,24 +140,22 @@ impl Package {
         }
 
         let command = self.uninstall_command();
-        let settings = self.receipt.as_ref().map(|receipt| &receipt.settings);
-        let product = settings.map_or_else(|| tr("app.display_name"), |s| s.product_name.as_str());
+        let settings = &self.receipt.settings;
         let version = settings
-            .and_then(|settings| settings.product_version.as_deref())
+            .product_version
+            .as_deref()
             .unwrap_or(env!("CARGO_PKG_VERSION"));
         let result = (|| {
-            key.set(w!("DisplayName"), OsStr::new(product))?;
+            key.set(w!("DisplayName"), OsStr::new(&settings.product_name))?;
             key.set(w!("DisplayVersion"), OsStr::new(version))?;
             key.set(w!("InstallLocation"), shell_path(&self.root).as_os_str())?;
             key.set(w!("UninstallString"), &command)?;
-            if let Some(settings) = settings {
-                key.set(w!("InstallRsReceipt"), OsStr::new("1"))?;
-                if settings.app_guid.is_some() {
-                    key.set(w!("InstallRsId"), OsStr::new(&self.id))?;
-                }
-                if let Some(publisher) = &settings.product_publisher {
-                    key.set(w!("Publisher"), OsStr::new(publisher))?;
-                }
+            key.set(w!("InstallRsReceipt"), OsStr::new("1"))?;
+            if settings.app_guid.is_some() {
+                key.set(w!("InstallRsId"), OsStr::new(&self.id))?;
+            }
+            if let Some(publisher) = &settings.product_publisher {
+                key.set(w!("Publisher"), OsStr::new(publisher))?;
             }
             Ok(())
         })();
@@ -193,12 +181,12 @@ impl Package {
         if let Some(guid) = self.app_guid() {
             format!(r"{parent}\{guid}")
         } else {
-            format!(r"{parent}\InstallRs.Sample.{}", self.id)
+            format!(r"{parent}\InstallRs.{}", self.id)
         }
     }
 
     fn app_guid(&self) -> Option<&str> {
-        self.receipt.as_ref()?.settings.app_guid.as_deref()
+        self.receipt.settings.app_guid.as_deref()
     }
 
     pub(crate) fn registration(&self, parent: &str) -> IntegrationResult<Registration> {
@@ -221,12 +209,10 @@ impl Package {
         if key.get(w!("InstallLocation"))?.as_deref() != Some(location.as_os_str()) {
             return Err(tr("registry.location_mismatch").to_owned());
         }
-        if key.get(w!("InstallRsReceipt"))?.is_some() != self.receipt.is_some() {
+        if key.get(w!("InstallRsReceipt"))?.as_deref() != Some(OsStr::new("1")) {
             return Err(tr("package.invalid_receipt").to_owned());
         }
-        if self.receipt.is_some()
-            && key.get(w!("UninstallString"))?.as_deref()
-                != Some(self.uninstall_command().as_os_str())
+        if key.get(w!("UninstallString"))?.as_deref() != Some(self.uninstall_command().as_os_str())
         {
             return Err(tr("registry.installation_mismatch").to_owned());
         }
@@ -271,7 +257,7 @@ impl Package {
             return self.remove_link(key, choice, existing);
         }
         let path = match existing {
-            Some(path) if path.file_name() == Some(OsStr::new(&choice.filename(self))) => {
+            Some(path) if path.file_name() == Some(OsStr::new(&self.link_filename())) => {
                 match path.symlink_metadata() {
                     Ok(_) if self.owns_link(&path)? => return Ok(()),
                     Ok(_) => return Err(tr("link.other_link").to_owned()),
@@ -281,7 +267,7 @@ impl Package {
             }
             Some(_) => return Err(tr("link.invalid_name").to_owned()),
             None => {
-                let path = folder()?.join(choice.filename(self));
+                let path = folder()?.join(self.link_filename());
                 if path.symlink_metadata().is_ok() {
                     return Err(tr("link.exists").to_owned());
                 }
@@ -309,7 +295,7 @@ impl Package {
         let Some(path) = path else {
             return Ok(());
         };
-        if path.file_name() != Some(OsStr::new(&choice.filename(self))) {
+        if path.file_name() != Some(OsStr::new(&self.link_filename())) {
             return Err(tr("link.invalid_name").to_owned());
         }
         match path.symlink_metadata() {
@@ -328,8 +314,16 @@ impl Package {
         key.delete(choice.value())
     }
 
+    fn link_filename(&self) -> String {
+        format!(
+            "{} ({}).lnk",
+            self.receipt.settings.install_folder,
+            &self.id[..8],
+        )
+    }
+
     fn link_description(&self) -> String {
-        format!("{SHORTCUT_NAME} ({})", self.id)
+        format!("InstallRs ({})", self.id)
     }
 
     fn write_link(&self, path: &Path) -> IntegrationResult {
@@ -338,11 +332,12 @@ impl Package {
         let parent = path.parent().ok_or_else(|| tr("link.find_directory"))?;
         let stage = parent.join(format!("InstallRs-Link-{}", unique_id()?));
         fs::create_dir(&stage).map_err(|error| i18n::error("link.create_temp", error))?;
-        let source = stage.join("sample.lnk");
+        let source = stage.join("shortcut.lnk");
         let result = (|| {
             let target = wide_path(&shell_path(&self.executable()));
             let work = wide_path(&shell_path(&self.root));
             let description = wide_path(Path::new(&self.link_description()));
+            let arguments = wide_path(Path::new(LAUNCH_ARGUMENT));
             let staged_link = wide_path(&source);
             let final_link = wide_path(path);
             // SAFETY: COM is initialized on this thread and all strings outlive the calls.
@@ -350,7 +345,7 @@ impl Package {
                 let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
                 link.SetPath(PCWSTR(target.as_ptr()))?;
                 link.SetWorkingDirectory(PCWSTR(work.as_ptr()))?;
-                link.SetArguments(w!("--open-sample"))?;
+                link.SetArguments(PCWSTR(arguments.as_ptr()))?;
                 link.SetDescription(PCWSTR(description.as_ptr()))?;
                 link.cast::<IPersistFile>()?
                     .Save(PCWSTR(staged_link.as_ptr()), true)?;
@@ -497,15 +492,6 @@ impl LinkChoice {
             Self::Startup => w!("StartupLink"),
         }
     }
-
-    fn filename(self, package: &Package) -> String {
-        let name = match (&package.receipt, self) {
-            (Some(receipt), _) => &receipt.settings.install_folder,
-            (None, Self::Desktop) => SHORTCUT_NAME,
-            (None, Self::Startup) => "InstallRs 示例启动",
-        };
-        format!("{name} ({}).lnk", &package.id[..8])
-    }
 }
 
 fn wide_string(units: &[u16]) -> OsString {
@@ -557,7 +543,8 @@ pub(crate) fn unique_id() -> IntegrationResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::installation::install::{SAMPLE_IMAGE, SAMPLE_README, SAMPLE_RESOURCES};
+    use install_rs_bundle::{Entry, Index, RECEIPT, Settings};
+
     use crate::installation::maintenance::uninstall;
 
     struct Scratch(PathBuf);
@@ -593,15 +580,30 @@ mod tests {
     #[test]
     fn windows_integration_creates_selected_links_and_uninstalls_only_owned_items() {
         let scratch = Scratch::new();
-        let path = scratch.0.join("安装 目录 & 示例");
-        let root = path.join(PACKAGE_DIR);
-        fs::create_dir_all(root.join(SAMPLE_RESOURCES)).unwrap();
-        let package = Package::new(root).unwrap();
+        let index = Index {
+            config: "product_name=测试应用\napp_exe=app.exe".to_owned(),
+            entries: vec![
+                Entry::new("app.exe".to_owned(), false, 0),
+                Entry::new("资源".to_owned(), true, 0),
+                Entry::new("资源/说明.txt".to_owned(), false, 0),
+            ],
+        };
+        let mut settings = Settings::parse(&index.config).unwrap();
+        settings.check(&index).unwrap();
+        let root = scratch
+            .0
+            .join("安装 目录 & 程序")
+            .join(&settings.install_folder);
+        fs::create_dir_all(root.join("资源")).unwrap();
+        let package = Package::new(root, Receipt { index, settings }).unwrap();
         fs::write(package.root.join(PACKAGE_ID), &package.id).unwrap();
         fs::write(package.executable(), b"launcher").unwrap();
-        for name in [SAMPLE_README, SAMPLE_IMAGE, i18n::INSTALLED_LANGUAGE] {
-            fs::write(package.root.join(name), b"example").unwrap();
-        }
+        fs::write(package.root.join("app.exe"), b"application").unwrap();
+        fs::write(package.root.join("资源/说明.txt"), b"documentation").unwrap();
+        let record = package.root.join(RECEIPT);
+        let record_bytes = package.receipt.encode().unwrap();
+        fs::write(&record, &record_bytes).unwrap();
+        assert_eq!(Package::read(&package.root).unwrap().id, package.id);
         let extra = package.root.join("用户文件.txt");
         fs::write(&extra, b"keep").unwrap();
 
@@ -628,8 +630,9 @@ mod tests {
         let startup = scratch.0.join("Startup");
         fs::create_dir(&desktop).unwrap();
         fs::create_dir(&startup).unwrap();
-        let desktop_link = desktop.join(LinkChoice::Desktop.filename(&package));
-        let startup_link = startup.join(LinkChoice::Startup.filename(&package));
+        let filename = package.link_filename();
+        let desktop_link = desktop.join(&filename);
+        let startup_link = startup.join(&filename);
         for choice in LinkChoice::ALL {
             package
                 .sync_link(&key, choice, false, || {
@@ -666,18 +669,17 @@ mod tests {
 
         let helper = scratch.0.join("uninstaller.exe");
         fs::write(&helper, b"launcher").unwrap();
-        let language = package.root.join(i18n::INSTALLED_LANGUAGE);
-        let held_language = OpenOptions::new()
+        let held_record = OpenOptions::new()
             .read(true)
             .share_mode(0)
-            .open(&language)
+            .open(&record)
             .unwrap();
         let error = uninstall(&package, "Software", &helper, |_| {}).unwrap_err();
-        assert!(error.contains(i18n::INSTALLED_LANGUAGE), "{error}");
+        assert!(error.contains(RECEIPT), "{error}");
         assert!(package.registration("Software").is_ok());
         assert_eq!(fs::read(package.executable()).unwrap(), b"launcher");
-        drop(held_language);
-        assert_eq!(fs::read(language).unwrap(), b"example");
+        drop(held_record);
+        assert_eq!(fs::read(record).unwrap(), record_bytes);
 
         let mut progress = Vec::new();
         uninstall(&package, "Software", &helper, |percent| {

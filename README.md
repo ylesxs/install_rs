@@ -103,7 +103,7 @@ Node.js 项目也可以调用异步的 `pack({ resources, config, output, arch }
 
 ## 安装与卸载
 
-1. 运行对应架构的安装包。在首页可直接开始安装，也可修改或浏览安装目录。生成的安装包将应用文件写入 `install_folder` 指定的子目录，示例安装包安装内置的「示例包」。
+1. 运行 CLI 生成的对应架构安装包。在首页可直接开始安装，也可修改或浏览安装目录。安装包将应用文件写入 `install_folder` 指定的子目录。
 2. 在完成页按需勾选「创建快捷方式」或「开机自启动」，再点击「完成」。两项默认未勾选。
 3. 双击安装目录中的 `Uinstall.exe`，或在 Windows「程序和功能」中按产品名选择卸载。卸载窗口显示目标目录，确认后显示进度和结果。程序清理登记的应用文件及入口，保留用户添加的文件。
 
@@ -170,19 +170,13 @@ progress_interval_ms=3000
 | `crates/bundle` | 共享封包库，负责配置、资源索引和 EXE 内嵌数据读写 |
 | `crates/packer` | 命令行打包器，内含 x86 和 x64 安装器模板 |
 | `packages/install-rs-pack` | npm workspace 中的 Windows 打包器分发包 |
-| `assets` | 内置图片、示例安装文件和翻译 |
+| `assets` | 内置图片和翻译 |
 
-根目录的 `cargo run` 默认启动安装器。运行整个工作区的验证时使用 `cargo test --workspace --locked`。
+在根目录运行 `cargo test --workspace --locked` 验证整个工作区。
 
 ## 开发与打包
 
-准备 Rust x64 MSVC 工具链、Visual Studio C++ 工具和 Windows SDK。在 Visual Studio 的 x64 开发人员 PowerShell 中进入仓库根目录。
-
-```powershell
-cargo run --locked
-```
-
-在面向 x64 目标的开发人员 PowerShell 中打包 x64 版本。
+准备 Rust x64 MSVC 工具链、Visual Studio C++ 工具和 Windows SDK。在面向 x64 目标的 Visual Studio 开发人员 PowerShell 中进入仓库根目录并构建 x64 模板。
 
 ```powershell
 .\scripts\package-windows.ps1
@@ -195,7 +189,7 @@ rustup target add i686-pc-windows-msvc
 .\scripts\package-windows.ps1 -Architecture x86
 ```
 
-脚本从 Cargo 读取版本号，在 `target\distribution` 下生成 `InstallRs-0.1.2-windows-x64.exe` 或 `InstallRs-0.1.2-windows-x86.exe`，以及 SHA-256 校验文件和许可副本。当前 0.1.2 候选包尚未签名。
+脚本从 Cargo 读取版本号，在 `target\distribution` 下生成 `InstallRs-0.1.2-windows-x64.exe` 或 `InstallRs-0.1.2-windows-x86.exe` 安装器模板，以及 SHA-256 校验文件和许可副本。直接运行模板时会提示使用打包器生成安装包。当前 0.1.2 候选包尚未签名。
 
 生成两种架构的模板后，在面向 x86 目标的开发人员 PowerShell 中构建自带模板的打包 CLI。
 
@@ -204,6 +198,21 @@ rustup target add i686-pc-windows-msvc
 ```
 
 脚本在 `target\distribution` 下生成 `install-rs-pack.exe` 和 SHA-256 校验文件。CLI 内含两种安装器模板，可复制到其他目录单独使用。
+
+可以先运行 CLI 验证脚本，检查 x86 和 x64 安装包的架构、文件属性及内嵌内容。
+
+```powershell
+.\scripts\verify-cli.ps1 -Cli .\target\distribution\install-rs-pack.exe
+```
+
+验证安装流程时，准备应用资源目录和 `package.conf`，运行打包 CLI 并启动生成的 EXE。
+
+```powershell
+.\target\distribution\install-rs-pack.exe --resources .\resources --config .\package.conf --output .\out\MyAppSetup.exe --arch x64
+.\out\MyAppSetup.exe
+```
+
+安装完成后检查目标目录中的应用文件，再通过该目录中的 `Uinstall.exe` 验证卸载。
 
 ## npm 打包与 GitHub 自动发布
 
@@ -231,11 +240,11 @@ npm publish .\target\distribution\ylesxs-install-rs-pack-0.1.2.tgz --access publ
 
 ## 验证状态
 
-x86 和 x64 构建各通过 33 项 Rust 测试及 Clippy 检查。在 Windows 11 x64 上用 CLI 生成两种架构的单文件包，移走打包输入后验证了内嵌翻译、配色、主插画和进度图片、安装文件哈希、默认路径、应用入口和产品信息登记。重复使用同一产品标识时验证了安装回滚，卸载时验证了用户文件保留及配色继承。
+x86 和 x64 构建已通过 Rust 测试及 Clippy 检查。在 Windows 11 x64 上用 CLI 生成两种架构的单文件包，移走打包输入后验证了内嵌翻译、配色、主插画和进度图片、安装文件哈希、默认路径、应用入口和产品信息登记。重复使用同一产品标识时验证了安装回滚，卸载时验证了用户文件保留及配色继承。
 
 已在 Windows 11 x64 从 npm 归档离线安装打包器，并通过其命令打包、安装和卸载 x86 与 x64 应用。GitHub 托管运行及 npm 发布待配置后验证。
 
-示例安装包已通过 125% 和 200% 跨屏布局、浅深色渐变、自动选择中文和翻译缺项回退验证。Windows 10 x86 与 x64 实机验收、干净系统验收和实际登录触发自启动仍待验证。
+已验证 125% 和 200% 跨屏布局、浅深色渐变、自动选择中文和翻译缺项回退。Windows 10 x86 与 x64 实机验收、干净系统验收和实际登录触发自启动仍待验证。
 
 - [开发计划](docs/development-plan.md)
 - [开发记录](docs/development-log.md)

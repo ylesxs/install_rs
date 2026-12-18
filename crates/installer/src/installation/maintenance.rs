@@ -19,12 +19,11 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::config::SetupConfig;
-use crate::i18n::{self, INSTALLED_LANGUAGE, format_text, tr};
+use crate::i18n::{self, format_text, tr};
 use crate::installation::directory::{Apartment, wide_path};
-use crate::installation::install::{SAMPLE_IMAGE, SAMPLE_README, SAMPLE_RESOURCES};
 use crate::installation::integration::{
-    IntegrationResult, LAUNCH_ARGUMENT, PACKAGE_EXE, PACKAGE_ID, Package, REMOVE_ARGUMENT,
-    UNINSTALL_KEY, shell_path, unique_id,
+    IntegrationResult, LAUNCH_ARGUMENT, PACKAGE_ID, Package, REMOVE_ARGUMENT, UNINSTALL_KEY,
+    shell_path, unique_id,
 };
 use crate::ui::window;
 
@@ -34,13 +33,10 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 pub(crate) fn run_if_requested(image: &Path, bundle: Option<&Bundle>) -> Option<IntegrationResult> {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
-    let filename = image
-        .file_name()
-        .filter(|_| bundle.is_none())
-        .and_then(OsStr::to_str);
-    let named_uninstaller = filename.is_some_and(|name| name.eq_ignore_ascii_case(UNINSTALLER_EXE));
-    let installed =
-        named_uninstaller || filename.is_some_and(|name| name.eq_ignore_ascii_case(PACKAGE_EXE));
+    let installed = bundle.is_none()
+        && image
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(UNINSTALLER_EXE));
     if command.is_none() && !installed {
         return None;
     }
@@ -60,40 +56,28 @@ pub(crate) fn run_if_requested(image: &Path, bundle: Option<&Bundle>) -> Option<
             let id = args.next().ok_or_else(|| tr("maintenance.missing_id"))?;
             run_worker(image, Path::new(&root), &id)
         }
-        Some(REMOVE_ARGUMENT) if installed => open_uninstaller(image),
-        None if named_uninstaller => open_uninstaller(image),
-        Some(LAUNCH_ARGUMENT) | None if installed => open_sample(image),
+        Some(REMOVE_ARGUMENT) | None if installed => open_uninstaller(image),
+        Some(LAUNCH_ARGUMENT) if installed => open_application(image),
         _ => Err(tr("maintenance.unknown_argument").to_owned()),
     })())
 }
 
 fn installed_package(image: &Path) -> IntegrationResult<Package> {
-    let package = Package::read(
+    Package::read(
         image
             .parent()
             .ok_or_else(|| tr("maintenance.find_package"))?,
-    )?;
-    let executable = package.executable();
-    if !image
-        .file_name()
-        .zip(executable.file_name())
-        .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
-    {
-        return Err(tr("maintenance.require_install").to_owned());
-    }
-    Ok(package)
+    )
 }
 
-fn open_sample(image: &Path) -> IntegrationResult {
+fn open_application(image: &Path) -> IntegrationResult {
     let package = installed_package(image)?;
-    let destination = match &package.receipt {
-        Some(receipt) => receipt
-            .settings
-            .app_exe
-            .as_deref()
-            .map_or_else(|| package.root.clone(), |exe| package.root.join(exe)),
-        None => package.root.join(SAMPLE_README),
-    };
+    let destination = package
+        .receipt
+        .settings
+        .app_exe
+        .as_deref()
+        .map_or_else(|| package.root.clone(), |exe| package.root.join(exe));
     let target = wide_path(&shell_path(&destination));
     let working = wide_path(&shell_path(destination.parent().unwrap_or(&package.root)));
     let _apartment =
@@ -190,11 +174,7 @@ fn run_worker(image: &Path, root: &Path, id: &OsStr) -> IntegrationResult {
         return Err(tr("uninstall.id_mismatch").to_owned());
     }
     let location = HSTRING::from(shell_path(&package.root).to_string_lossy().as_ref());
-    let config = package
-        .receipt
-        .as_ref()
-        .map(|receipt| SetupConfig::parse(&receipt.index.config))
-        .unwrap_or_default();
+    let config = SetupConfig::parse(&package.receipt.index.config);
     window::run(
         Some(Removal {
             package,
@@ -301,32 +281,24 @@ pub(crate) fn uninstall(
         };
     }
     drop(lock);
-    remove_sample_file(&package.root.join(PACKAGE_ID))?;
+    remove_owned_file(&package.root.join(PACKAGE_ID))?;
     remove_empty(&package.root)?;
     report(100);
     Ok(())
 }
 
 fn remove_payload(package: &Package) -> IntegrationResult {
-    if let Some(receipt) = &package.receipt {
-        for entry in receipt.index.entries.iter().rev() {
-            if let Some(path) = owned_path(&package.root, &entry.path)? {
-                if entry.directory {
-                    if is_owned_directory(&path)? {
-                        remove_empty(&path)?;
-                    }
-                } else {
-                    remove_sample_file(&path)?;
-                }
+    for entry in package.receipt.index.entries.iter().rev() {
+        let Some(path) = owned_path(&package.root, &entry.path)? else {
+            continue;
+        };
+        if entry.directory {
+            if is_owned_directory(&path)? {
+                remove_empty(&path)?;
             }
+        } else {
+            remove_owned_file(&path)?;
         }
-        return Ok(());
-    }
-    let resources = package.root.join(SAMPLE_RESOURCES);
-    remove_sample_file(&package.root.join(SAMPLE_README))?;
-    if is_owned_directory(&resources)? {
-        remove_sample_file(&package.root.join(SAMPLE_IMAGE))?;
-        remove_empty(&resources)?;
     }
     Ok(())
 }
@@ -355,14 +327,9 @@ fn is_owned_directory(path: &Path) -> IntegrationResult<bool> {
 }
 
 fn unregister_with_record(package: &Package, parent_key: &str) -> IntegrationResult {
-    let filename = if package.receipt.is_some() {
-        RECEIPT
-    } else {
-        INSTALLED_LANGUAGE
-    };
-    let path = package.root.join(filename);
+    let path = package.root.join(RECEIPT);
     let saved_record = fs::read(&path).ok();
-    remove_sample_file(&path)?;
+    remove_owned_file(&path)?;
     package.unregister_at(parent_key).map_err(|error| {
         if let Some(record) = saved_record
             && let Err(restore) = write_new(&mut record.as_slice(), &path)
@@ -377,7 +344,7 @@ fn unregister_with_record(package: &Package, parent_key: &str) -> IntegrationRes
     })
 }
 
-fn remove_sample_file(path: &Path) -> IntegrationResult {
+fn remove_owned_file(path: &Path) -> IntegrationResult {
     match path.symlink_metadata() {
         Ok(metadata)
             if metadata.is_file()

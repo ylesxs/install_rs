@@ -8,7 +8,6 @@ mod storage;
 const MAGIC: &[u8; 16] = b"InstallRsBundle2";
 const FOOTER_SIZE: u64 = 32;
 
-pub const LAUNCHER: &str = "InstallRsSample.exe";
 pub const UNINSTALLER_EXE: &str = "Uinstall.exe";
 pub const MARKER: &str = "InstallRs.id";
 pub const RECEIPT: &str = "InstallRs.receipt";
@@ -404,15 +403,9 @@ pub fn relative_path(input: &str) -> io::Result<String> {
 
 pub fn reserved_path(path: &str) -> bool {
     let root = path.split('/').next().unwrap_or_default().to_uppercase();
-    [
-        LAUNCHER,
-        UNINSTALLER_EXE,
-        MARKER,
-        RECEIPT,
-        "InstallRs.language.ini",
-    ]
-    .iter()
-    .any(|reserved| root.eq_ignore_ascii_case(reserved))
+    [UNINSTALLER_EXE, MARKER, RECEIPT]
+        .iter()
+        .any(|reserved| root.eq_ignore_ascii_case(reserved))
 }
 
 fn valid_component(name: &str) -> bool {

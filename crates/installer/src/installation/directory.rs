@@ -155,19 +155,17 @@ fn invalid_name(name: &OsStr) -> bool {
         })
 }
 
-fn default_directory(settings: Option<&Settings>) -> Option<PathBuf> {
-    if let Some(settings) = settings
-        && let Some(configured) = &settings.default_install_path
+fn default_directory(settings: &Settings) -> Option<PathBuf> {
+    if let Some(configured) = &settings.default_install_path
         && let Some(path) = expand_directory(configured)
         && check_path(&path).is_ok()
     {
         return Some(path);
     }
 
-    let folder = settings.map_or("InstallRs", |settings| settings.install_folder.as_str());
     known_folder(&FOLDERID_LocalAppData)
         .ok()
-        .map(|path| path.join(folder))
+        .map(|path| path.join(&settings.install_folder))
 }
 
 fn expand_directory(configured: &str) -> Option<PathBuf> {
@@ -283,7 +281,7 @@ impl DirectoryEdit {
         parent: HWND,
         instance: HINSTANCE,
         dpi: u32,
-        settings: Option<&Settings>,
+        settings: &Settings,
     ) -> Result<Self> {
         let initial_path = wide_path(&default_directory(settings).unwrap_or_default());
         // SAFETY: `parent` belongs to this UI thread and hmenu supplies a child control ID.
@@ -380,22 +378,22 @@ mod tests {
     #[test]
     fn defaults_to_the_application_folder_under_local_app_data() {
         let local_app_data = known_folder(&FOLDERID_LocalAppData).unwrap();
-        let settings = Settings::parse("product_name=示例应用 My App").unwrap();
+        let settings = Settings::parse("product_name=测试应用 My App").unwrap();
         assert_eq!(
-            default_directory(Some(&settings)),
-            Some(local_app_data.join("示例应用 My App"))
+            default_directory(&settings),
+            Some(local_app_data.join("测试应用 My App"))
         );
 
         let settings = Settings::parse("product_name=Demo\ninstall_folder=Custom Folder").unwrap();
         assert_eq!(
-            default_directory(Some(&settings)),
+            default_directory(&settings),
             Some(local_app_data.join("Custom Folder"))
         );
 
         let settings =
             Settings::parse("product_name=Demo\ndefault_install_path=C:\\Apps\\Demo").unwrap();
         assert_eq!(
-            default_directory(Some(&settings)),
+            default_directory(&settings),
             Some(PathBuf::from(r"C:\Apps\Demo"))
         );
     }

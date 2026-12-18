@@ -96,13 +96,7 @@ jobs:
           Set-Content -LiteralPath $config -Value 'product_name=InstallRs smoke test'
           npm install --prefix $smoke --offline --ignore-scripts --no-audit --no-fund --no-save --package-lock=false $tarball.FullName
           $cli = Join-Path $smoke 'node_modules\.bin\install-rs-pack.cmd'
-          foreach ($architecture in 'x64', 'x86') {
-              $output = Join-Path $smoke "Smoke-$architecture.exe"
-              & $cli --resources $resources --config $config --output $output --arch $architecture
-              if (-not (Test-Path -LiteralPath $output -PathType Leaf)) {
-                  throw "The packaged CLI did not produce the $architecture installer."
-              }
-          }
+          & ./scripts/verify-cli.ps1 -Cli $cli
           Push-Location -LiteralPath $smoke
           try {
               @'

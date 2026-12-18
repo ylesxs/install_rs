@@ -22,8 +22,6 @@ const ENGLISH: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../assets/locales/en-US.ini"
 ));
-pub(crate) const INSTALLED_LANGUAGE: &str = "InstallRs.language.ini";
-
 static CURRENT: OnceLock<Language> = OnceLock::new();
 
 struct Language {
@@ -195,15 +193,10 @@ pub(crate) fn init_setup(
 
 pub(crate) fn init_installed(root: &Path) {
     CURRENT.get_or_init(|| {
-        let receipt = Receipt::read(root)
-            .ok()
-            .flatten()
-            .map(|receipt| receipt.index.config);
-        receipt
-            .or_else(|| fs::read_to_string(root.join(INSTALLED_LANGUAGE)).ok())
-            .map_or_else(Language::default_language, |text| {
-                Language::from_snapshot(&text)
-            })
+        Receipt::read(root).map_or_else(
+            |_| Language::default_language(),
+            |receipt| Language::from_snapshot(&receipt.index.config),
+        )
     });
 }
 
@@ -255,20 +248,6 @@ pub(crate) fn error(key: &'static str, cause: impl Display) -> String {
 
 pub(crate) fn snapshot() -> String {
     current().snapshot()
-}
-
-pub(crate) fn sample_readme() -> &'static [u8] {
-    if current().tag.split('-').next() == Some("en") {
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/sample/readme.en-US.txt"
-        ))
-    } else {
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/sample/readme.zh-CN.txt"
-        ))
-    }
 }
 
 #[derive(Clone, Copy)]

@@ -10,17 +10,11 @@ use install_rs_bundle::{Bundle, RECEIPT, UNINSTALLER_EXE};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, MoveFileW};
 use windows::core::PCWSTR;
 
-use crate::WELCOME_IMAGE;
-use crate::i18n::{self, INSTALLED_LANGUAGE, format_text, tr};
+use crate::i18n::{self, format_text, tr};
 use crate::installation::directory;
-use crate::installation::integration::{
-    IntegrationResult, PACKAGE_DIR, PACKAGE_EXE, PACKAGE_ID, Package,
-};
+use crate::installation::integration::{IntegrationResult, PACKAGE_ID, Package};
 use crate::installation::receipt::Receipt;
 
-pub(crate) const SAMPLE_README: &str = "README.txt";
-pub(crate) const SAMPLE_IMAGE: &str = r"resources\welcome.png";
-pub(crate) const SAMPLE_RESOURCES: &str = "resources";
 const COPY_CHUNK_SIZE: usize = 64 * 1024;
 static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
 
@@ -57,7 +51,7 @@ pub(crate) struct InstallTask {
 }
 
 impl InstallTask {
-    pub(crate) fn start(destination: PathBuf, bundle: Option<Arc<Bundle>>) -> io::Result<Self> {
+    pub(crate) fn start(destination: PathBuf, bundle: Arc<Bundle>) -> io::Result<Self> {
         let executable = std::env::current_exe()?;
         let control = Arc::new(Control::default());
         let worker_control = Arc::clone(&control);
@@ -68,7 +62,7 @@ impl InstallTask {
                     &destination,
                     &worker_control,
                     &executable,
-                    bundle.as_deref(),
+                    &bundle,
                     Package::register,
                 )
             })?;
@@ -181,7 +175,7 @@ fn install(
     path: &Path,
     control: &Control,
     executable: &Path,
-    bundle: Option<&Bundle>,
+    bundle: &Bundle,
     register: impl FnOnce(&Package) -> IntegrationResult,
 ) -> InstallResult<Package> {
     let mut changes = Changes::default();
@@ -204,19 +198,15 @@ fn stage_package(
     control: &Control,
     changes: &mut Changes,
     executable: &Path,
-    bundle: Option<&Bundle>,
+    bundle: &Bundle,
 ) -> InstallResult<(PathBuf, Package)> {
     control.checkpoint()?;
-    let folder = bundle.map_or(PACKAGE_DIR, |bundle| {
-        bundle.settings.install_folder.as_str()
-    });
+    let folder = bundle.settings.install_folder.as_str();
     let parent = path
         .parent()
         .filter(|_| {
-            bundle.is_some()
-                && path
-                    .file_name()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(folder))
+            path.file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(folder))
         })
         .unwrap_or(path);
     let target = prepare_destination(parent, control, changes)?;
@@ -227,23 +217,18 @@ fn stage_package(
         Err(error) => return Err(InstallError::directory_io("install.inspect_dir", error)),
     }
 
-    let mut package = Package::new(destination).map_err(InstallError::Failed)?;
+    let receipt = Receipt::new(bundle, &i18n::snapshot());
+    let package = Package::new(destination, receipt).map_err(InstallError::Failed)?;
     let stage = changes.create_stage(&target, control)?;
-    if let Some(bundle) = bundle {
-        let receipt = Receipt::new(bundle, &i18n::snapshot());
-        write_bundle(
-            &stage,
-            control,
-            changes,
-            executable,
-            bundle,
-            &receipt,
-            &package.id,
-        )?;
-        package.receipt = Some(Box::new(receipt));
-    } else {
-        write_payload(&stage, control, changes, executable, &package.id)?;
-    }
+    write_bundle(
+        &stage,
+        control,
+        changes,
+        executable,
+        bundle,
+        &package.receipt,
+        &package.id,
+    )?;
     Ok((stage, package))
 }
 
@@ -260,12 +245,11 @@ fn publish_package(stage: &Path, destination: &Path) -> InstallResult {
     };
     moved.map_err(|error| {
         if destination.symlink_metadata().is_ok() {
-            package_exists(
-                destination
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or(PACKAGE_DIR),
-            )
+            let name = destination
+                .file_name()
+                .unwrap_or(destination.as_os_str())
+                .to_string_lossy();
+            package_exists(&name)
         } else {
             InstallError::directory_io("install.publish", error.into())
         }
@@ -313,48 +297,6 @@ fn package_exists(folder: &str) -> InstallError {
         "install.package_exists",
         &[("folder", &folder)],
     ))
-}
-
-fn write_payload(
-    stage: &Path,
-    control: &Control,
-    changes: &mut Changes,
-    executable: &Path,
-    id: &str,
-) -> InstallResult {
-    control.checkpoint()?;
-    let launcher =
-        File::open(executable).map_err(|error| InstallError::io("install.open_launcher", error))?;
-    let launcher_size = launcher
-        .metadata()
-        .map_err(|error| InstallError::io("install.launcher_size", error))?
-        .len();
-    let language = i18n::snapshot();
-    let files: [(&str, &[u8]); 3] = [
-        (SAMPLE_README, i18n::sample_readme()),
-        (SAMPLE_IMAGE, &WELCOME_IMAGE),
-        (INSTALLED_LANGUAGE, language.as_bytes()),
-    ];
-    let sample_bytes: u64 = files.iter().map(|(_, bytes)| bytes.len() as u64).sum();
-    let mut progress = CopyProgress {
-        control,
-        written: 0,
-        total: sample_bytes + launcher_size + id.len() as u64,
-    };
-    let resources = stage.join(SAMPLE_RESOURCES);
-    fs::create_dir(&resources)
-        .map_err(|error| InstallError::directory_io("install.create_resources", error))?;
-    changes.created.push(Created::StageDirectory(resources));
-    for (name, data) in files {
-        write_file(stage.join(name), data, changes, &mut progress)?;
-    }
-    write_file(stage.join(PACKAGE_EXE), launcher, changes, &mut progress)?;
-    write_file(
-        stage.join(PACKAGE_ID),
-        id.as_bytes(),
-        changes,
-        &mut progress,
-    )
 }
 
 fn write_bundle(
@@ -604,57 +546,56 @@ mod tests {
         }
     }
 
-    fn install_sample(path: &Path, control: &Control) -> InstallResult<Package> {
-        install(
-            path,
-            control,
-            &std::env::current_exe().unwrap(),
-            None,
-            |_| Ok(()),
-        )
+    const APP_FOLDER: &str = "测试应用 My App";
+    const PAYLOAD_FILE: &str = "data.txt";
+    const PAYLOAD: &[u8] = b"application data for installation tests";
+
+    struct TestBundle {
+        _directory: TestDirectory,
+        image: PathBuf,
+        bundle: Bundle,
     }
 
-    fn check_sample_files(path: &Path) {
-        assert_eq!(
-            fs::read(path.join(SAMPLE_README)).unwrap(),
-            i18n::sample_readme()
-        );
-        assert_eq!(
-            fs::read(path.join(SAMPLE_IMAGE)).unwrap(),
-            &WELCOME_IMAGE[..]
-        );
-        assert_eq!(
-            fs::read_to_string(path.join(INSTALLED_LANGUAGE)).unwrap(),
-            i18n::snapshot()
-        );
+    impl TestBundle {
+        fn new() -> Self {
+            use install_rs_bundle::{Entry, Index, write_footer};
+
+            let directory = TestDirectory::new();
+            let image = directory.0.join("installer.exe");
+            let index = Index {
+                config: format!("product_name={APP_FOLDER}"),
+                entries: vec![Entry::new(
+                    PAYLOAD_FILE.to_owned(),
+                    false,
+                    PAYLOAD.len() as u64,
+                )],
+            };
+            let template = b"installer";
+            let mut output = File::create(&image).unwrap();
+            output.write_all(template).unwrap();
+            output.write_all(PAYLOAD).unwrap();
+            write_footer(&mut output, template.len() as u64, &index).unwrap();
+            drop(output);
+
+            let bundle = Bundle::open(&image).unwrap().unwrap();
+            Self {
+                _directory: directory,
+                image,
+                bundle,
+            }
+        }
+
+        fn install(&self, path: &Path, control: &Control) -> InstallResult<Package> {
+            install(path, control, &self.image, &self.bundle, |_| Ok(()))
+        }
     }
 
     #[test]
     fn installs_bundle_into_the_selected_product_folder_once() {
-        use install_rs_bundle::{Index, write_footer};
-
         let test = TestDirectory::new();
-        let path = test.0.join("installer.exe");
-        let index = Index {
-            config: "product_name=示例应用 My App".to_owned(),
-            entries: Vec::new(),
-        };
-        let mut image = File::create(&path).unwrap();
-        let template = b"installer";
-        image.write_all(template).unwrap();
-        write_footer(&mut image, template.len() as u64, &index).unwrap();
-        drop(image);
-
-        let bundle = Bundle::open(&path).unwrap().unwrap();
-        let destination = test.0.join("示例应用 My App");
-        let package = install(
-            &destination,
-            &Control::default(),
-            &path,
-            Some(&bundle),
-            |_| Ok(()),
-        )
-        .unwrap();
+        let fixture = TestBundle::new();
+        let destination = test.0.join(APP_FOLDER);
+        let package = fixture.install(&destination, &Control::default()).unwrap();
 
         assert_eq!(package.root, destination);
         let uninstaller = destination.join(UNINSTALLER_EXE);
@@ -663,7 +604,7 @@ mod tests {
             Package::read(&destination).unwrap().executable(),
             uninstaller
         );
-        assert!(!destination.join("示例应用 My App").exists());
+        assert!(!destination.join(APP_FOLDER).exists());
     }
 
     #[test]
@@ -675,10 +616,10 @@ mod tests {
         fs::write(&existing, b"keep").unwrap();
 
         let control = Control::default();
-        let package = install_sample(&target, &control).unwrap();
+        let package = TestBundle::new().install(&target, &control).unwrap();
 
         assert_eq!(control.progress.load(Ordering::Relaxed), 100);
-        check_sample_files(&package.root);
+        assert_eq!(fs::read(package.root.join(PAYLOAD_FILE)).unwrap(), PAYLOAD);
         assert_eq!(fs::read(&existing).unwrap(), b"keep");
         assert!(package.executable().is_file());
         assert_eq!(Package::read(&package.root).unwrap().id, package.id);
@@ -693,9 +634,16 @@ mod tests {
         let target = test.0.join("新的目录").join("安装 目录");
         let control = Control::default();
         let mut changes = Changes::default();
-        let executable = std::env::current_exe().unwrap();
-        let (stage, _) = stage_package(&target, &control, &mut changes, &executable, None).unwrap();
-        assert!(stage.join(SAMPLE_README).is_file());
+        let fixture = TestBundle::new();
+        let (stage, _) = stage_package(
+            &target,
+            &control,
+            &mut changes,
+            &fixture.image,
+            &fixture.bundle,
+        )
+        .unwrap();
+        assert!(stage.join(PAYLOAD_FILE).is_file());
         assert_eq!(control.progress.load(Ordering::Relaxed), 99);
 
         control.cancel();
@@ -711,9 +659,16 @@ mod tests {
         let test = TestDirectory::new();
         let control = Control::default();
         let mut changes = Changes::default();
-        let executable = std::env::current_exe().unwrap();
-        let (stage, _) = stage_package(&test.0, &control, &mut changes, &executable, None).unwrap();
-        let destination = test.0.join(PACKAGE_DIR);
+        let fixture = TestBundle::new();
+        let (stage, _) = stage_package(
+            &test.0,
+            &control,
+            &mut changes,
+            &fixture.image,
+            &fixture.bundle,
+        )
+        .unwrap();
+        let destination = test.0.join(APP_FOLDER);
         fs::create_dir(&destination).unwrap();
         let existing = destination.join("原有文件.txt");
         fs::write(&existing, b"keep").unwrap();
@@ -730,9 +685,10 @@ mod tests {
     fn simultaneous_attempts_publish_only_one_complete_package() {
         let test = TestDirectory::new();
         let target = test.0.join("安装 目录");
+        let fixture = TestBundle::new();
         thread::scope(|scope| {
-            let first = scope.spawn(|| install_sample(&target, &Control::default()));
-            let second = scope.spawn(|| install_sample(&target, &Control::default()));
+            let first = scope.spawn(|| fixture.install(&target, &Control::default()));
+            let second = scope.spawn(|| fixture.install(&target, &Control::default()));
             let results = [first.join().unwrap(), second.join().unwrap()];
             assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
             assert!(
@@ -742,7 +698,10 @@ mod tests {
             );
         });
 
-        check_sample_files(&target.join(PACKAGE_DIR));
+        assert_eq!(
+            fs::read(target.join(APP_FOLDER).join(PAYLOAD_FILE)).unwrap(),
+            PAYLOAD
+        );
         assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
     }
 
@@ -751,10 +710,14 @@ mod tests {
         let test = TestDirectory::new();
         let keep = test.0.join("原有文件.txt");
         fs::write(&keep, b"keep").unwrap();
-        let executable = std::env::current_exe().unwrap();
-        let result = install(&test.0, &Control::default(), &executable, None, |_| {
-            Err("卸载登记不可写".to_owned())
-        });
+        let fixture = TestBundle::new();
+        let result = install(
+            &test.0,
+            &Control::default(),
+            &fixture.image,
+            &fixture.bundle,
+            |_| Err("卸载登记不可写".to_owned()),
+        );
         assert!(matches!(result, Err(InstallError::Failed(_))));
         assert_eq!(fs::read(&keep).unwrap(), b"keep");
         assert_eq!(fs::read_dir(&test.0).unwrap().count(), 1);

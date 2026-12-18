@@ -464,3 +464,11 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 
 - `app_name` 用于安装 EXE 文件属性。产品名称取该值，文件说明加 ` Setup`，原始文件名沿用模板的版本和 Windows 架构后缀。省略时使用模板原有的 InstallRs 属性，交付文件名由 `--output` 指定。
 - 在 Windows 上读回 x86、x64 安装包，核对了带中文和空格的应用名、缺省属性、版本号、多尺寸应用图标和清单。两种架构各通过 43 项 Rust 测试、格式检查和 Clippy。改动待发布。
+
+## 2026-12-18 · 模块 21 · 统一安装包入口
+
+**已完成本地实现与验证，待用户验收。**
+
+- 移除 `assets/sample` 及示例包的安装、快捷方式和卸载分支。直接运行裸模板会提示用 `install-rs-pack` 生成安装包。应用安装始终使用 CLI 内嵌的包，卸载依据安装记录清理。
+- 新增 `scripts/verify-cli.ps1`，从 CLI 实际生成的 x86、x64 EXE 核对架构、文件属性、内嵌配置和负载原始字节。已用原生 CLI 和离线安装的 npm 归档验证。CI 的原生命令测试调用此脚本，Node.js API 测试继续运行。
+- x86、x64 各通过 43 项 Rust 测试、格式检查和 Clippy。在 Windows 11 x64、200% 缩放下验证了两种裸模板的提示及退出状态。两种由 CLI 生成的单文件安装包在移走输入后完成安装和卸载，核对了负载哈希、卸载登记以及用户文件保留。

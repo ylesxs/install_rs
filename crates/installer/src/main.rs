@@ -42,5 +42,6 @@ fn run() -> IntegrationResult {
     let directory = executable.parent();
     let config = config::SetupConfig::load(bundle.as_deref());
     i18n::init_setup(directory, config.language.as_deref(), bundle.as_deref());
-    window::run(None, &config, bundle).map_err(|error| i18n::error("app.open_failed", error))
+    let bundle = bundle.ok_or_else(|| i18n::tr("app.missing_bundle").to_owned())?;
+    window::run(None, &config, Some(bundle)).map_err(|error| i18n::error("app.open_failed", error))
 }
