@@ -81,6 +81,7 @@ Node.js 项目也可以调用异步的 `pack({ resources, config, output, arch }
 | 配置项 | 含义 |
 | --- | --- |
 | `product_name` | 窗口及 Windows 卸载列表中的产品名，默认 `InstallRs App` |
+| `app_name` | 安装 EXE 文件属性中的应用名。可留空，默认 `InstallRs` |
 | `app_guid` | 当前用户的固定卸载登记键，可填 GUID 或产品标识。省略时按安装实例生成 |
 | `install_folder` | 安装目标下的应用子目录，默认使用合法的产品名作为目录名 |
 | `default_install_path` | 安装首页预填的路径，支持绝对路径和 `%LOCALAPPDATA%` 等 Windows 环境变量。默认 `%LOCALAPPDATA%\{product_name}`，设置了 `install_folder` 时使用该目录名 |
@@ -93,6 +94,8 @@ Node.js 项目也可以调用异步的 `pack({ resources, config, output, arch }
 | `loading_image` | 安装向导初始化期间显示的插画，填写相对于资源目录的 PNG 或 JPEG 路径 |
 | `progress_images` | 相对于资源目录的轮播图片路径，用 `\|` 分隔 |
 | `progress_interval_ms` | 两张进度图片的切换间隔，默认 3000 毫秒 |
+
+有 `app_name` 时，安装 EXE 的 `ProductName` 取该值，`FileDescription` 在其后加 ` Setup`，`OriginalFilename` 在其后加 `-<版本>-windows-x86.exe` 或 `-<版本>-windows-x64.exe`。
 
 `default_install_path=%LOCALAPPDATA%\Programs` 与 `install_folder=MyApp` 组合后安装到 `%LOCALAPPDATA%\Programs\MyApp`。所选目录本身以 `MyApp` 结尾时，直接使用该目录。快捷方式和开机自启动按完成页的勾选设置，并使用配置的应用入口。[Windows 环境变量展开](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-expandenvironmentstringsw)
 

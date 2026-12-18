@@ -155,6 +155,7 @@ impl Index {
 #[derive(Clone)]
 pub struct Settings {
     pub product_name: String,
+    pub app_name: Option<String>,
     pub app_guid: Option<String>,
     pub install_folder: String,
     pub default_install_path: Option<String>,
@@ -213,6 +214,7 @@ impl Settings {
             .transpose()?;
         Ok(Self {
             product_name,
+            app_name: value("app_name").map(str::to_owned),
             app_guid: app_guid.map(str::to_owned),
             install_folder,
             default_install_path: default_install_path.map(str::to_owned),
@@ -488,7 +490,8 @@ mod tests {
     #[test]
     fn product_settings_use_documented_keys() {
         let settings = Settings::parse(
-            "product_name=Example App\napp_guid={F5C52367-6159-49F6-B83F-7D5A70CF6F7F}\n\
+            "product_name=Example App\napp_name=Example Installer\n\
+             app_guid={F5C52367-6159-49F6-B83F-7D5A70CF6F7F}\n\
              install_folder=Example Tools\ndefault_install_path=%LOCALAPPDATA%\\Programs\n\
              app_exe=bin\\App.exe\nproduct_version=2.5.0.0\nproduct_publisher=Example Co.\n\
              PRODUCT_NAME=Ignored",
@@ -496,6 +499,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(settings.product_name, "Example App");
+        assert_eq!(settings.app_name.as_deref(), Some("Example Installer"));
         assert_eq!(
             settings.app_guid.as_deref(),
             Some("{F5C52367-6159-49F6-B83F-7D5A70CF6F7F}")
@@ -508,8 +512,9 @@ mod tests {
         assert_eq!(settings.app_exe.as_deref(), Some("bin/App.exe"));
         assert_eq!(settings.product_version.as_deref(), Some("2.5.0.0"));
         assert_eq!(settings.product_publisher.as_deref(), Some("Example Co."));
-        let defaults = Settings::parse("NAME=Ignored\nEXE_NAME=Ignored.exe").unwrap();
+        let defaults = Settings::parse("NAME=Ignored\nEXE_NAME=Ignored.exe\napp_name=   ").unwrap();
         assert_eq!(defaults.product_name, "InstallRs App");
+        assert_eq!(defaults.app_name, None);
         assert_eq!(defaults.app_exe, None);
         assert!(Settings::parse(r"app_guid=parent\child").is_err());
         assert!(Settings::parse(r"default_install_path=relative\folder").is_err());

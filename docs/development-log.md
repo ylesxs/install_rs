@@ -457,3 +457,10 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 
 - 示例安装输出 `README.txt` 和 `resources\welcome.png`，同步安装清理测试及示例说明中的目录路径。中文说明源文件命名为 `readme.zh-CN.txt`。
 - x86、x64 各通过 40 项 Rust 测试与 Clippy，包括示例文件写入和卸载清理。
+
+## 2026-12-18 · 模块 20 · 安装包文件属性
+
+**已完成本地实现与验证，待用户验收。**
+
+- `app_name` 用于安装 EXE 文件属性。产品名称取该值，文件说明加 ` Setup`，原始文件名沿用模板的版本和 Windows 架构后缀。省略时使用模板原有的 InstallRs 属性，交付文件名由 `--output` 指定。
+- 在 Windows 上读回 x86、x64 安装包，核对了带中文和空格的应用名、缺省属性、版本号、多尺寸应用图标和清单。两种架构各通过 43 项 Rust 测试、格式检查和 Clippy。改动待发布。

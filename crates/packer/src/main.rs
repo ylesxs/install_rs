@@ -12,7 +12,8 @@ use install_rs_bundle::{Entry, Index, Settings, relative_path, write_footer};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, MoveFileW};
 use windows::core::PCWSTR;
 
-mod icon;
+mod pe_resources;
+mod version_info;
 
 include!(concat!(env!("OUT_DIR"), "/pack_templates.rs"));
 
@@ -164,12 +165,16 @@ fn pack(args: &Arguments) -> io::Result<PathBuf> {
     template.write_all(args.image)?;
     drop(template);
 
-    if let Some(application) = &settings.app_exe {
-        let application = root
-            .join(settings.payload_dir.as_deref().unwrap_or(""))
-            .join(application);
-        icon::inherit(&stage.0, &application).map_err(|error| at(&stage.0, error.into()))?;
-    }
+    let application = settings.app_exe.as_ref().map(|application| {
+        root.join(settings.payload_dir.as_deref().unwrap_or(""))
+            .join(application)
+    });
+    pe_resources::configure(
+        &stage.0,
+        application.as_deref(),
+        settings.app_name.as_deref(),
+    )
+    .map_err(|error| at(&stage.0, error))?;
     let mut writer = OpenOptions::new().write(true).open(&stage.0)?;
     let engine_len = writer.seek(SeekFrom::End(0))?;
     for (entry, path) in files {

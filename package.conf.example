@@ -6,6 +6,9 @@
 # 窗口标题和 Windows 卸载列表中的产品名。省略时为 InstallRs App。
 product_name=My App
 
+# 安装 EXE 的应用名称，用于版本资源中的产品名称、文件说明和原始文件名。留空时使用 InstallRs。
+# app_name=My App
+
 # 当前用户的卸载登记标识。可填 GUID 或不含斜杠的产品标识，省略时为每次安装生成标识。
 # 同一用户已有相同标识的登记时，安装器会保留原有安装并提示冲突。
 # app_guid={4e1bd3fe-b2cc-4234-af58-579777c4441f}
