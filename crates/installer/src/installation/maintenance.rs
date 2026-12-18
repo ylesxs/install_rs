@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use install_rs_bundle::{Bundle, RECEIPT};
+use install_rs_bundle::{Bundle, RECEIPT, UNINSTALLER_SUFFIX};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -34,7 +34,15 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 pub(crate) fn run_if_requested(image: &Path, bundle: Option<&Bundle>) -> Option<IntegrationResult> {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
-    let installed = bundle.is_none() && image.file_name() == Some(OsStr::new(PACKAGE_EXE));
+    let filename = image
+        .file_name()
+        .filter(|_| bundle.is_none())
+        .and_then(OsStr::to_str);
+    let named_uninstaller = filename
+        .and_then(|name| name.get(name.len().checked_sub(UNINSTALLER_SUFFIX.len())?..))
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(UNINSTALLER_SUFFIX));
+    let installed =
+        named_uninstaller || filename.is_some_and(|name| name.eq_ignore_ascii_case(PACKAGE_EXE));
     if command.is_none() && !installed {
         return None;
     }
@@ -55,20 +63,27 @@ pub(crate) fn run_if_requested(image: &Path, bundle: Option<&Bundle>) -> Option<
             run_worker(image, Path::new(&root), &id)
         }
         Some(REMOVE_ARGUMENT) if installed => open_uninstaller(image),
+        None if named_uninstaller => open_uninstaller(image),
         Some(LAUNCH_ARGUMENT) | None if installed => open_sample(image),
         _ => Err(tr("maintenance.unknown_argument").to_owned()),
     })())
 }
 
 fn installed_package(image: &Path) -> IntegrationResult<Package> {
-    if image.file_name() != Some(OsStr::new(PACKAGE_EXE)) {
-        return Err(tr("maintenance.require_install").to_owned());
-    }
-    Package::read(
+    let package = Package::read(
         image
             .parent()
             .ok_or_else(|| tr("maintenance.find_package"))?,
-    )
+    )?;
+    let executable = package.executable();
+    if !image
+        .file_name()
+        .zip(executable.file_name())
+        .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
+    {
+        return Err(tr("maintenance.require_install").to_owned());
+    }
+    Ok(package)
 }
 
 fn open_sample(image: &Path) -> IntegrationResult {

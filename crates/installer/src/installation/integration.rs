@@ -82,7 +82,18 @@ impl Package {
     }
 
     pub(crate) fn executable(&self) -> PathBuf {
-        self.root.join(PACKAGE_EXE)
+        match &self.receipt {
+            Some(receipt) => self.root.join(receipt.executable_name()),
+            None => self.root.join(PACKAGE_EXE),
+        }
+    }
+
+    fn uninstall_command(&self) -> OsString {
+        let mut command = OsString::from("\"");
+        command.push(shell_path(&self.executable()));
+        command.push("\" ");
+        command.push(REMOVE_ARGUMENT);
+        command
     }
 
     pub(crate) fn lock(&self) -> IntegrationResult<File> {
@@ -136,10 +147,7 @@ impl Package {
             return Err(tr("registry.already_registered").to_owned());
         }
 
-        let mut command = OsString::from("\"");
-        command.push(shell_path(&self.executable()));
-        command.push("\" ");
-        command.push(REMOVE_ARGUMENT);
+        let command = self.uninstall_command();
         let settings = self.receipt.as_ref().map(|receipt| &receipt.settings);
         let product = settings.map_or_else(|| tr("app.display_name"), |s| s.product_name.as_str());
         let version = settings
@@ -213,6 +221,15 @@ impl Package {
         }
         if key.get(w!("InstallRsReceipt"))?.is_some() != self.receipt.is_some() {
             return Err(tr("package.invalid_receipt").to_owned());
+        }
+        if self
+            .receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.named_uninstaller)
+            && key.get(w!("UninstallString"))?.as_deref()
+                != Some(self.uninstall_command().as_os_str())
+        {
+            return Err(tr("registry.installation_mismatch").to_owned());
         }
         if self.app_guid().is_some()
             && key.get(w!("InstallRsId"))?.as_deref() != Some(OsStr::new(&self.id))

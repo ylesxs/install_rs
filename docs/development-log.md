@@ -403,3 +403,13 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - npm 对原名称的相似性校验返回 E403。按注册表给出的 scope 改为 `@ylesxs/install-rs-pack`，工作区和锁文件已同步。文档、Node.js 导入示例和 Agent Skill 使用 scoped 包名。
 - 发布工作流从 npm 清单计算归档名，构建验证与发布使用同一文件名和校验值。已验证工作流语法及当前版本的归档名 `ylesxs-install-rs-pack-0.1.0.tgz`。
 - 已重打本地 npm 归档，离线安装后验证 CommonJS、ESM、x86 和 x64 独立 EXE、原生命令和 scoped npx 入口。首版待在 `@ylesxs` scope 下公开发布。[发布说明](../README.md#npm-打包与-github-自动发布)
+
+## 2026-12-18 · 模块 17 · 安装包图标与卸载入口
+
+**已完成本地实现与验证，待用户验收。**
+
+- 打包 CLI 从解析后的 `app_exe` 复制多尺寸图标资源，在写入内嵌数据前更新安装 EXE。没有可用图标时使用原有默认图标。已验证 Electron 应用图标与生成的 x86、x64 安装包一致。
+- 新生成的安装包将卸载程序放在安装目录，命名为 `<产品名>_Uinstall.exe`。双击和 Windows 卸载登记共用该入口。打包时会检查与该文件名冲突的应用资源。
+- 在 Windows 11 x64（Build 26300、200% 缩放）移走打包输入后实测 x86 和 x64 安装。从安装包到卸载 EXE 的四种图标尺寸均与源 EXE 的图标资源一致。双击卸载可以清理安装文件和卸载登记，并保留用户添加的文件。
+- 两种架构分别通过 35 项 Rust 测试及 Clippy。已离线安装本地 `@ylesxs/install-rs-pack@0.1.1` 归档，验证 Node.js API 可生成 x86、x64 EXE 以及由 `app-builder-bin` 生成的 gzip v2 `.blockmap` 和 SHA-512。本次归档待发布，Windows 10 实机验收待完成。
+- 按要求将本次交付版本调整为 `0.1.2`，同步 Cargo 和 npm 清单及锁文件。已重建 x86、x64 模板及 npm 归档，从归档离线打包两种架构并核对生成的 EXE 产品版本。

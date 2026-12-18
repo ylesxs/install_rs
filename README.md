@@ -84,7 +84,7 @@ Node.js 项目也可以调用异步的 `pack({ resources, config, output, arch }
 | `app_guid` | 当前用户的固定卸载登记键，可填 GUID 或产品标识。省略时按安装实例生成 |
 | `install_folder` | 安装目标下的应用子目录，默认使用合法的产品名作为目录名 |
 | `default_install_path` | 安装首页预填的路径，支持绝对路径和 `%LOCALAPPDATA%` 等 Windows 环境变量。默认 `%LOCALAPPDATA%\InstallRs` |
-| `app_exe` | 相对于 `payload_dir` 的应用入口。省略时优先查找 `产品名.exe`。找不到同名文件或显式填写 `app_exe=` 时，入口打开安装目录 |
+| `app_exe` | 相对于 `payload_dir` 的应用入口。省略时优先查找 `产品名.exe`。找不到同名文件或显式填写 `app_exe=` 时，入口打开安装目录。打包时从该 EXE 继承安装包图标，没有可用图标时使用默认图标 |
 | `product_version` | Windows 卸载列表显示的版本号，默认使用安装器版本 |
 | `product_publisher` | Windows 卸载列表显示的发布商，可留空 |
 | `payload_dir` | 相对于资源目录的应用子目录，默认 `.` 表示整个资源目录。设为 `app` 时只安装该目录的内容 |
@@ -101,7 +101,9 @@ Node.js 项目也可以调用异步的 `pack({ resources, config, output, arch }
 
 1. 运行对应架构的安装包。在首页可直接开始安装，也可修改或浏览安装目录。生成的安装包将应用文件写入 `install_folder` 指定的子目录，示例安装包安装内置的「示例包」。
 2. 在完成页按需勾选「创建快捷方式」或「开机自启动」，再点击「完成」。两项默认未勾选。
-3. 在 Windows「程序和功能」中按产品名选择卸载。卸载窗口显示目标目录，确认后显示进度和结果。程序清理登记的应用文件及入口，保留用户添加的文件。
+3. 双击安装目录中的 `<产品名>_Uinstall.exe`，或在 Windows「程序和功能」中按产品名选择卸载。卸载窗口显示目标目录，确认后显示进度和结果。程序清理登记的应用文件及入口，保留用户添加的文件。
+
+卸载文件名使用 `product_name`，其中 Windows 文件名不允许的字符替换为下划线。文件名仍无效或过长时，依次使用 `install_folder` 和 `InstallRs` 作为文件名前缀。
 
 安装期间可点击右上角关闭按钮请求取消。目录无效或安装目标中已有同名目录时，向导会弹框说明原因，可更换目录后重试。
 
@@ -187,7 +189,7 @@ rustup target add i686-pc-windows-msvc
 .\scripts\package-windows.ps1 -Architecture x86
 ```
 
-脚本从 Cargo 读取版本号，在 `target\distribution` 下生成 `InstallRs-0.1.0-windows-x64.exe` 或 `InstallRs-0.1.0-windows-x86.exe`，以及 SHA-256 校验文件和许可副本。当前 0.1.0 候选包尚未签名。
+脚本从 Cargo 读取版本号，在 `target\distribution` 下生成 `InstallRs-0.1.2-windows-x64.exe` 或 `InstallRs-0.1.2-windows-x86.exe`，以及 SHA-256 校验文件和许可副本。当前 0.1.2 候选包尚未签名。
 
 生成两种架构的模板后，在面向 x86 目标的开发人员 PowerShell 中构建自带模板的打包 CLI。
 
@@ -199,12 +201,12 @@ rustup target add i686-pc-windows-msvc
 
 ## npm 打包与 GitHub 自动发布
 
-生成原生 CLI 后，在仓库根目录生成 npm 归档。以当前版本为例，`@ylesxs/install-rs-pack` 的产物路径是 `target\distribution\ylesxs-install-rs-pack-0.1.0.tgz`。
+生成原生 CLI 后，在仓库根目录生成 npm 归档。以当前版本为例，`@ylesxs/install-rs-pack` 的产物路径是 `target\distribution\ylesxs-install-rs-pack-0.1.2.tgz`。
 
 ```powershell
 npm ci
 npm run pack:npm
-npm install -g .\target\distribution\ylesxs-install-rs-pack-0.1.0.tgz
+npm install -g .\target\distribution\ylesxs-install-rs-pack-0.1.2.tgz
 install-rs-pack --help
 ```
 
@@ -214,7 +216,7 @@ install-rs-pack --help
 
 ```powershell
 npm login --registry https://registry.npmjs.org/
-npm publish .\target\distribution\ylesxs-install-rs-pack-0.1.0.tgz --access public --ignore-scripts
+npm publish .\target\distribution\ylesxs-install-rs-pack-0.1.2.tgz --access public --ignore-scripts
 ```
 
 首版发布后，在 npm 的 `@ylesxs/install-rs-pack` 包设置中添加 GitHub Trusted Publisher。仓库所有者填 `ylesxs`，仓库名填 `install_rs`，工作流文件名填 `release.yml`，环境名留空，并允许直接执行 `npm publish`。[npm 可信发布文档](https://docs.npmjs.com/trusted-publishers/)

@@ -7,6 +7,7 @@ const MAGIC: &[u8; 16] = b"InstallRsBundle!";
 const FOOTER_SIZE: u64 = 32;
 
 pub const LAUNCHER: &str = "InstallRsSample.exe";
+pub const UNINSTALLER_SUFFIX: &str = "_Uinstall.exe";
 pub const MARKER: &str = "InstallRs.id";
 pub const RECEIPT: &str = "InstallRs.receipt";
 
@@ -178,6 +179,34 @@ impl Settings {
             app_exe,
             infer_app_exe: executable.is_none(),
         })
+    }
+
+    pub fn uninstaller_name(&self) -> String {
+        let product = self
+            .product_name
+            .replace(|c| c <= '\u{1f}' || "<>:\"/\\|?*".contains(c), "_");
+        for name in [&product, &self.install_folder] {
+            let filename = format!("{name}{UNINSTALLER_SUFFIX}");
+            if valid_component(&filename) {
+                return filename;
+            }
+        }
+        format!("InstallRs{UNINSTALLER_SUFFIX}")
+    }
+
+    pub fn check_uninstaller_path(&self, index: &Index) -> io::Result<()> {
+        let name = self.uninstaller_name();
+        let key = name.to_uppercase();
+        if let Some((_, path)) = self.payload(index).find(|(_, path)| {
+            path.split('/')
+                .next()
+                .is_some_and(|part| part.to_uppercase() == key)
+        }) {
+            return Err(invalid(format!(
+                "payload path '{path}' conflicts with the uninstaller '{name}'"
+            )));
+        }
+        Ok(())
     }
 
     pub fn check(&mut self, index: &Index) -> io::Result<()> {
@@ -447,6 +476,22 @@ mod tests {
         assert_eq!(defaults.app_exe, None);
         assert!(Settings::parse(r"app_guid=parent\child").is_err());
         assert!(Settings::parse(r"default_install_path=relative\folder").is_err());
+    }
+
+    #[test]
+    fn uninstaller_name_preserves_valid_product_characters() {
+        let settings = Settings::parse("product_name=应用: Demo").unwrap();
+        assert_eq!(settings.uninstaller_name(), "应用_ Demo_Uinstall.exe");
+    }
+
+    #[test]
+    fn rejects_a_payload_entry_with_the_generated_uninstaller_name() {
+        let settings = Settings::parse("product_name=Café App").unwrap();
+        let index = Index {
+            config: String::new(),
+            entries: vec![Entry::new("CAFÉ APP_UINSTALL.EXE".to_owned(), false, 0)],
+        };
+        assert!(settings.check_uninstaller_path(&index).is_err());
     }
 
     #[test]

@@ -12,6 +12,8 @@ use install_rs_bundle::{Entry, Index, Settings, relative_path, write_footer};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, MoveFileW};
 use windows::core::PCWSTR;
 
+mod icon;
+
 include!(concat!(env!("OUT_DIR"), "/pack_templates.rs"));
 
 const USAGE: &str = "\
@@ -123,7 +125,9 @@ fn pack(args: &Arguments) -> io::Result<PathBuf> {
         config: fs::read_to_string(&config).map_err(|error| at(&config, error))?,
         entries,
     };
-    Settings::parse(&index.config)?.check(&index)?;
+    let mut settings = Settings::parse(&index.config)?;
+    settings.check(&index)?;
+    settings.check_uninstaller_path(&index)?;
     let encoded = index.encode()?;
 
     let parent = args
@@ -153,14 +157,23 @@ fn pack(args: &Arguments) -> io::Result<PathBuf> {
         ".install-rs-{}-{timestamp}.tmp",
         std::process::id()
     ));
-    let file = OpenOptions::new()
+    let mut template = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&stage)
         .map_err(|error| at(&stage, error))?;
     let stage = TemporaryFile(stage);
-    let mut writer = file;
-    writer.write_all(args.image)?;
+    template.write_all(args.image)?;
+    drop(template);
+
+    if let Some(application) = &settings.app_exe {
+        let application = root
+            .join(settings.payload_dir.as_deref().unwrap_or(""))
+            .join(application);
+        icon::inherit(&stage.0, &application).map_err(|error| at(&stage.0, error.into()))?;
+    }
+    let mut writer = OpenOptions::new().append(true).open(&stage.0)?;
+    let engine_len = writer.metadata()?.len();
     for (path, length) in files {
         let mut source = File::open(&path).map_err(|error| at(&path, error))?;
         let copied = io::copy(&mut (&mut source).take(length), &mut writer)
@@ -172,7 +185,7 @@ fn pack(args: &Arguments) -> io::Result<PathBuf> {
             )));
         }
     }
-    write_footer(&mut writer, args.image.len() as u64, &encoded)?;
+    write_footer(&mut writer, engine_len, &encoded)?;
     writer.sync_all()?;
     drop(writer);
     publish(&stage.0, &output).map_err(|error| at(&output, error))?;
@@ -223,10 +236,14 @@ fn resources(root: &Path, config: &Path) -> io::Result<Resources> {
 }
 
 fn publish(source: &Path, target: &Path) -> io::Result<()> {
-    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let target: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    let source = wide_path(source);
+    let target = wide_path(target);
     // SAFETY: Both absolute paths are NUL-terminated. MoveFileW preserves an existing output.
     unsafe { MoveFileW(PCWSTR(source.as_ptr()), PCWSTR(target.as_ptr())) }.map_err(Into::into)
+}
+
+fn wide_path(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
 struct TemporaryFile(PathBuf);

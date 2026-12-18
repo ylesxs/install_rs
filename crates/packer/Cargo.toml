@@ -7,4 +7,8 @@ license.workspace = true
 
 [dependencies]
 install-rs-bundle.workspace = true
-windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+windows = { workspace = true, features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }

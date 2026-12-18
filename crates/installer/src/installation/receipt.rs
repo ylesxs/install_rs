@@ -3,14 +3,16 @@ use std::io::{self, ErrorKind};
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 
-use install_rs_bundle::{Bundle, Entry, Index, RECEIPT, Settings, parse_config};
+use install_rs_bundle::{Bundle, Entry, Index, LAUNCHER, RECEIPT, Settings, parse_config};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
-const HEADER: &[u8] = b"InstallRs receipt 1\n";
+const LEGACY_HEADER: &[u8] = b"InstallRs receipt 1\n";
+const HEADER: &[u8] = b"InstallRs receipt 2\n";
 
 pub(crate) struct Receipt {
     pub(crate) index: Index,
     pub(crate) settings: Settings,
+    pub(crate) named_uninstaller: bool,
 }
 
 impl Receipt {
@@ -53,11 +55,25 @@ impl Receipt {
         Self {
             index: Index { config, entries },
             settings,
+            named_uninstaller: true,
+        }
+    }
+
+    pub(crate) fn executable_name(&self) -> String {
+        if self.named_uninstaller {
+            self.settings.uninstaller_name()
+        } else {
+            LAUNCHER.to_owned()
         }
     }
 
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
-        let mut output = HEADER.to_vec();
+        let header = if self.named_uninstaller {
+            HEADER
+        } else {
+            LEGACY_HEADER
+        };
+        let mut output = header.to_vec();
         output.extend(self.index.encode()?);
         Ok(output)
     }
@@ -76,15 +92,26 @@ impl Receipt {
             ));
         }
         let bytes = fs::read(path)?;
-        let input = bytes.strip_prefix(HEADER).ok_or_else(|| {
-            io::Error::new(
+        let (input, named_uninstaller) = if let Some(input) = bytes.strip_prefix(HEADER) {
+            (input, true)
+        } else if let Some(input) = bytes.strip_prefix(LEGACY_HEADER) {
+            (input, false)
+        } else {
+            return Err(io::Error::new(
                 ErrorKind::InvalidData,
                 "invalid installation receipt header",
-            )
-        })?;
+            ));
+        };
         let index = Index::decode(input, 0, 0)?;
         let mut settings = Settings::parse(&index.config)?;
         settings.check(&index)?;
-        Ok(Some(Self { index, settings }))
+        if named_uninstaller {
+            settings.check_uninstaller_path(&index)?;
+        }
+        Ok(Some(Self {
+            index,
+            settings,
+            named_uninstaller,
+        }))
     }
 }

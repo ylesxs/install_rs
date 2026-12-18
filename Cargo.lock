@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "install-rs"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "install-rs-bundle",
  "windows",
@@ -12,11 +12,11 @@ dependencies = [
 
 [[package]]
 name = "install-rs-bundle"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "install-rs-pack"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "install-rs-bundle",
  "windows",

@@ -220,6 +220,10 @@ fn stage_package(
     let mut package = Package::new(target.join(folder)).map_err(InstallError::Failed)?;
     let stage = changes.create_stage(&target, control)?;
     if let Some(bundle) = bundle {
+        bundle
+            .settings
+            .check_uninstaller_path(&bundle.index)
+            .map_err(|error| InstallError::io("install.create_file", error))?;
         let receipt = Receipt::new(bundle, &i18n::snapshot());
         write_bundle(
             &stage,
@@ -389,7 +393,7 @@ fn write_bundle(
         .seek(SeekFrom::Start(0))
         .map_err(|error| InstallError::io("install.open_launcher", error))?;
     write_sized_file(
-        stage.join(PACKAGE_EXE),
+        stage.join(receipt.executable_name()),
         source.take(bundle.engine_len),
         bundle.engine_len,
         changes,
