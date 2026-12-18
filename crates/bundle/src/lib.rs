@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Take, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 16] = b"InstallRsBundle!";
+mod storage;
+
+const MAGIC: &[u8; 16] = b"InstallRsBundle2";
 const FOOTER_SIZE: u64 = 32;
 
 pub const LAUNCHER: &str = "InstallRsSample.exe";
-pub const UNINSTALLER_SUFFIX: &str = "_Uinstall.exe";
+pub const UNINSTALLER_EXE: &str = "Uinstall.exe";
 pub const MARKER: &str = "InstallRs.id";
 pub const RECEIPT: &str = "InstallRs.receipt";
 
@@ -16,6 +18,7 @@ pub struct Entry {
     pub path: String,
     pub directory: bool,
     pub length: u64,
+    stored_length: u64,
     offset: u64,
 }
 
@@ -25,9 +28,21 @@ impl Entry {
             path,
             directory,
             length,
+            stored_length: length,
             offset: 0,
         }
     }
+
+    pub fn write_data(&mut self, source: &mut File, output: &mut File) -> io::Result<()> {
+        self.stored_length = storage::write(source, output, self.length)?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum IndexLayout {
+    Raw,
+    Packed,
 }
 
 pub struct Index {
@@ -43,6 +58,10 @@ impl Index {
     }
 
     pub fn encode(&self) -> io::Result<Vec<u8>> {
+        self.encode_with_layout(IndexLayout::Raw)
+    }
+
+    fn encode_with_layout(&self, layout: IndexLayout) -> io::Result<Vec<u8>> {
         self.check_paths()?;
         let mut index = Vec::new();
         write_text(&mut index, &self.config)?;
@@ -51,14 +70,30 @@ impl Index {
             index.push(u8::from(entry.directory));
             write_text(&mut index, &entry.path)?;
             index.extend(entry.length.to_le_bytes());
+            if matches!(layout, IndexLayout::Packed) {
+                index.extend(entry.stored_length.to_le_bytes());
+            }
         }
         Ok(index)
     }
 
-    pub fn decode(mut input: &[u8], mut offset: u64, end: u64) -> io::Result<Self> {
+    pub fn decode(input: &[u8], offset: u64, end: u64) -> io::Result<Self> {
+        Self::decode_with_layout(input, offset, end, IndexLayout::Raw)
+    }
+
+    fn decode_with_layout(
+        mut input: &[u8],
+        mut offset: u64,
+        end: u64,
+        layout: IndexLayout,
+    ) -> io::Result<Self> {
         let config = read_text(&mut input)?;
         let count = read_count(&mut input)?;
-        if count > input.len() / 13 {
+        let minimum_entry_size = match layout {
+            IndexLayout::Raw => 13,
+            IndexLayout::Packed => 21,
+        };
+        if count > input.len() / minimum_entry_size {
             return Err(invalid("too many file entries for the bundle index"));
         }
         let mut entries = Vec::new();
@@ -70,14 +105,22 @@ impl Index {
             };
             let path = read_text(&mut input)?;
             let length = u64::from_le_bytes(read_array(&mut input)?);
+            let stored_length = match layout {
+                IndexLayout::Raw => length,
+                IndexLayout::Packed => u64::from_le_bytes(read_array(&mut input)?),
+            };
+            if stored_length > length || (stored_length == 0 && length != 0) {
+                return Err(invalid(format!("invalid stored length for '{path}'")));
+            }
             entries.push(Entry {
                 path,
                 directory,
                 length,
+                stored_length,
                 offset,
             });
             offset = offset
-                .checked_add(length)
+                .checked_add(stored_length)
                 .filter(|&next| next <= end)
                 .ok_or_else(|| invalid("file entry extends beyond the bundle data"))?;
         }
@@ -181,34 +224,6 @@ impl Settings {
         })
     }
 
-    pub fn uninstaller_name(&self) -> String {
-        let product = self
-            .product_name
-            .replace(|c| c <= '\u{1f}' || "<>:\"/\\|?*".contains(c), "_");
-        for name in [&product, &self.install_folder] {
-            let filename = format!("{name}{UNINSTALLER_SUFFIX}");
-            if valid_component(&filename) {
-                return filename;
-            }
-        }
-        format!("InstallRs{UNINSTALLER_SUFFIX}")
-    }
-
-    pub fn check_uninstaller_path(&self, index: &Index) -> io::Result<()> {
-        let name = self.uninstaller_name();
-        let key = name.to_uppercase();
-        if let Some((_, path)) = self.payload(index).find(|(_, path)| {
-            path.split('/')
-                .next()
-                .is_some_and(|part| part.to_uppercase() == key)
-        }) {
-            return Err(invalid(format!(
-                "payload path '{path}' conflicts with the uninstaller '{name}'"
-            )));
-        }
-        Ok(())
-    }
-
     pub fn check(&mut self, index: &Index) -> io::Result<()> {
         if let Some(folder) = &mut self.payload_dir {
             let entry = index
@@ -284,7 +299,12 @@ impl Bundle {
             .filter(|offset| engine_len > 0 && engine_len <= *offset)
             .ok_or_else(|| invalid("invalid bundle footer"))?;
         image.seek(SeekFrom::Start(offset))?;
-        let index = Index::decode(&read_bytes(image, index_len)?, engine_len, offset)?;
+        let index = Index::decode_with_layout(
+            &read_bytes(image, index_len)?,
+            engine_len,
+            offset,
+            IndexLayout::Packed,
+        )?;
         let mut settings = Settings::parse(&index.config)?;
         settings.check(&index)?;
         Ok(Some(Self {
@@ -301,21 +321,32 @@ impl Bundle {
             return Ok(None);
         };
         let mut source = File::open(&self.location)?;
-        read_bytes(self.open_entry(&mut source, entry)?, entry.length).map(Some)
+        let mut bytes = Vec::new();
+        self.open_entry(&mut source, entry)?
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != entry.length {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(Some(bytes))
     }
 
     pub fn open_entry<'a>(
         &self,
         source: &'a mut File,
         entry: &Entry,
-    ) -> io::Result<Take<&'a mut File>> {
+    ) -> io::Result<impl Read + use<'a>> {
         source.seek(SeekFrom::Start(entry.offset))?;
-        Ok(source.take(entry.length))
+        Ok(storage::Reader::new(
+            source,
+            entry.stored_length,
+            entry.length,
+        ))
     }
 }
 
-pub fn write_footer(mut output: impl Write, engine_len: u64, index: &[u8]) -> io::Result<()> {
-    output.write_all(index)?;
+pub fn write_footer(mut output: impl Write, engine_len: u64, index: &Index) -> io::Result<()> {
+    let index = index.encode_with_layout(IndexLayout::Packed)?;
+    output.write_all(&index)?;
     output.write_all(&engine_len.to_le_bytes())?;
     output.write_all(&(index.len() as u64).to_le_bytes())?;
     output.write_all(MAGIC)
@@ -370,10 +401,16 @@ pub fn relative_path(input: &str) -> io::Result<String> {
 }
 
 pub fn reserved_path(path: &str) -> bool {
-    let root = path.split('/').next().unwrap_or_default();
-    [LAUNCHER, MARKER, RECEIPT, "InstallRs.language.ini"]
-        .iter()
-        .any(|reserved| root.eq_ignore_ascii_case(reserved))
+    let root = path.split('/').next().unwrap_or_default().to_uppercase();
+    [
+        LAUNCHER,
+        UNINSTALLER_EXE,
+        MARKER,
+        RECEIPT,
+        "InstallRs.language.ini",
+    ]
+    .iter()
+    .any(|reserved| root.eq_ignore_ascii_case(reserved))
 }
 
 fn valid_component(name: &str) -> bool {
@@ -479,19 +516,13 @@ mod tests {
     }
 
     #[test]
-    fn uninstaller_name_preserves_valid_product_characters() {
-        let settings = Settings::parse("product_name=应用: Demo").unwrap();
-        assert_eq!(settings.uninstaller_name(), "应用_ Demo_Uinstall.exe");
-    }
-
-    #[test]
-    fn rejects_a_payload_entry_with_the_generated_uninstaller_name() {
-        let settings = Settings::parse("product_name=Café App").unwrap();
+    fn rejects_a_payload_entry_with_the_reserved_uninstaller_name() {
+        let mut settings = Settings::parse("product_name=Demo App").unwrap();
         let index = Index {
             config: String::new(),
-            entries: vec![Entry::new("CAFÉ APP_UINSTALL.EXE".to_owned(), false, 0)],
+            entries: vec![Entry::new("UINSTALL.EXE".to_owned(), false, 0)],
         };
-        assert!(settings.check_uninstaller_path(&index).is_err());
+        assert!(settings.check(&index).is_err());
     }
 
     #[test]

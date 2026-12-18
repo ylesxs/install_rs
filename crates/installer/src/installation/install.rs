@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use install_rs_bundle::{Bundle, RECEIPT};
+use install_rs_bundle::{Bundle, RECEIPT, UNINSTALLER_EXE};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, MoveFileW};
 use windows::core::PCWSTR;
 
@@ -18,9 +18,9 @@ use crate::installation::integration::{
 };
 use crate::installation::receipt::Receipt;
 
-pub(crate) const SAMPLE_README: &str = "使用说明.txt";
-pub(crate) const SAMPLE_IMAGE: &str = r"资源\欢迎.png";
-pub(crate) const SAMPLE_RESOURCES: &str = "资源";
+pub(crate) const SAMPLE_README: &str = "README.txt";
+pub(crate) const SAMPLE_IMAGE: &str = r"resources\welcome.png";
+pub(crate) const SAMPLE_RESOURCES: &str = "resources";
 const COPY_CHUNK_SIZE: usize = 64 * 1024;
 static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
 
@@ -207,23 +207,29 @@ fn stage_package(
     bundle: Option<&Bundle>,
 ) -> InstallResult<(PathBuf, Package)> {
     control.checkpoint()?;
-    let target = prepare_destination(path, control, changes)?;
     let folder = bundle.map_or(PACKAGE_DIR, |bundle| {
         bundle.settings.install_folder.as_str()
     });
-    match target.join(folder).symlink_metadata() {
+    let parent = path
+        .parent()
+        .filter(|_| {
+            bundle.is_some()
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(folder))
+        })
+        .unwrap_or(path);
+    let target = prepare_destination(parent, control, changes)?;
+    let destination = target.join(folder);
+    match destination.symlink_metadata() {
         Ok(_) => return Err(package_exists(folder)),
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(InstallError::directory_io("install.inspect_dir", error)),
     }
 
-    let mut package = Package::new(target.join(folder)).map_err(InstallError::Failed)?;
+    let mut package = Package::new(destination).map_err(InstallError::Failed)?;
     let stage = changes.create_stage(&target, control)?;
     if let Some(bundle) = bundle {
-        bundle
-            .settings
-            .check_uninstaller_path(&bundle.index)
-            .map_err(|error| InstallError::io("install.create_file", error))?;
         let receipt = Receipt::new(bundle, &i18n::snapshot());
         write_bundle(
             &stage,
@@ -365,15 +371,22 @@ fn write_bundle(
     let record = receipt
         .encode()
         .map_err(|error| InstallError::io("install.create_file", error))?;
-    let payload_size: u64 = bundle
+    let total = bundle
         .settings
         .payload(&bundle.index)
         .map(|(entry, _)| entry.length)
-        .sum();
+        .chain([bundle.engine_len, record.len() as u64, id.len() as u64])
+        .try_fold(0_u64, u64::checked_add)
+        .ok_or_else(|| {
+            InstallError::io(
+                "install.read_file",
+                io::Error::new(ErrorKind::InvalidData, "bundle data is too large"),
+            )
+        })?;
     let mut progress = CopyProgress {
         control,
         written: 0,
-        total: bundle.engine_len + payload_size + record.len() as u64 + id.len() as u64,
+        total,
     };
     for (entry, relative) in bundle.settings.payload(&bundle.index) {
         control.checkpoint()?;
@@ -393,7 +406,7 @@ fn write_bundle(
         .seek(SeekFrom::Start(0))
         .map_err(|error| InstallError::io("install.open_launcher", error))?;
     write_sized_file(
-        stage.join(receipt.executable_name()),
+        stage.join(UNINSTALLER_EXE),
         source.take(bundle.engine_len),
         bundle.engine_len,
         changes,
@@ -614,6 +627,43 @@ mod tests {
             fs::read_to_string(path.join(INSTALLED_LANGUAGE)).unwrap(),
             i18n::snapshot()
         );
+    }
+
+    #[test]
+    fn installs_bundle_into_the_selected_product_folder_once() {
+        use install_rs_bundle::{Index, write_footer};
+
+        let test = TestDirectory::new();
+        let path = test.0.join("installer.exe");
+        let index = Index {
+            config: "product_name=示例应用 My App".to_owned(),
+            entries: Vec::new(),
+        };
+        let mut image = File::create(&path).unwrap();
+        let template = b"installer";
+        image.write_all(template).unwrap();
+        write_footer(&mut image, template.len() as u64, &index).unwrap();
+        drop(image);
+
+        let bundle = Bundle::open(&path).unwrap().unwrap();
+        let destination = test.0.join("示例应用 My App");
+        let package = install(
+            &destination,
+            &Control::default(),
+            &path,
+            Some(&bundle),
+            |_| Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(package.root, destination);
+        let uninstaller = destination.join(UNINSTALLER_EXE);
+        assert!(uninstaller.is_file());
+        assert_eq!(
+            Package::read(&destination).unwrap().executable(),
+            uninstaller
+        );
+        assert!(!destination.join("示例应用 My App").exists());
     }
 
     #[test]

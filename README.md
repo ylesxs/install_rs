@@ -56,7 +56,7 @@ Windows 11 的 x86 兼容指在 64 位系统上运行 32 位安装包。[微软�
 ```text
 resources/
   app/                     应用及其依赖
-  images/                  可选的安装向导插画
+  images/                  可选的启动占位图和安装向导插画
   slides/                  可选的安装进度图片
   locales/                 可选的语言文件
 package.conf
@@ -66,7 +66,7 @@ package.conf
 .\target\distribution\install-rs-pack.exe --resources .\resources --config .\package.conf --output .\out\MyAppSetup.exe --arch x64
 ```
 
-`--arch` 默认为 `x64`，可指定 `x86`。CLI 将 `package.conf` 中的设置和资源嵌入 `MyAppSetup.exe`，发布时只需分发生成的 EXE。
+`--arch` 默认为 `x64`，可指定 `x86`。CLI 将 `package.conf` 中的设置和资源嵌入 `MyAppSetup.exe`，发布时只需分发生成的 EXE。资源在打包时逐文件压缩，只保留比原文件更小的压缩结果。安装时自动解压。
 
 发布后可在 Windows 上使用 Node.js 18 或更新版本运行 `@ylesxs/install-rs-pack`。npm 包自带原生 CLI 和两种模板。
 
@@ -83,17 +83,18 @@ Node.js 项目也可以调用异步的 `pack({ resources, config, output, arch }
 | `product_name` | 窗口及 Windows 卸载列表中的产品名，默认 `InstallRs App` |
 | `app_guid` | 当前用户的固定卸载登记键，可填 GUID 或产品标识。省略时按安装实例生成 |
 | `install_folder` | 安装目标下的应用子目录，默认使用合法的产品名作为目录名 |
-| `default_install_path` | 安装首页预填的路径，支持绝对路径和 `%LOCALAPPDATA%` 等 Windows 环境变量。默认 `%LOCALAPPDATA%\InstallRs` |
+| `default_install_path` | 安装首页预填的路径，支持绝对路径和 `%LOCALAPPDATA%` 等 Windows 环境变量。默认 `%LOCALAPPDATA%\{product_name}`，设置了 `install_folder` 时使用该目录名 |
 | `app_exe` | 相对于 `payload_dir` 的应用入口。省略时优先查找 `产品名.exe`。找不到同名文件或显式填写 `app_exe=` 时，入口打开安装目录。打包时从该 EXE 继承安装包图标，没有可用图标时使用默认图标 |
 | `product_version` | Windows 卸载列表显示的版本号，默认使用安装器版本 |
 | `product_publisher` | Windows 卸载列表显示的发布商，可留空 |
 | `payload_dir` | 相对于资源目录的应用子目录，默认 `.` 表示整个资源目录。设为 `app` 时只安装该目录的内容 |
 | `language` | 界面语言。默认 `auto`，也可用 `zh-CN`、`en-US` 或内嵌的其他语言 |
 | `welcome_image` | 安装向导主插画，路径相对于资源目录。可使用 PNG 或 JPEG，缺省时显示内置插画 |
+| `loading_image` | 安装向导初始化期间显示的插画，填写相对于资源目录的 PNG 或 JPEG 路径 |
 | `progress_images` | 相对于资源目录的轮播图片路径，用 `\|` 分隔 |
 | `progress_interval_ms` | 两张进度图片的切换间隔，默认 3000 毫秒 |
 
-`default_install_path=%LOCALAPPDATA%\Programs` 与 `install_folder=MyApp` 组合后安装到 `%LOCALAPPDATA%\Programs\MyApp`。默认路径本身以 `MyApp` 结尾时，直接使用该目录。快捷方式和开机自启动按完成页的勾选设置，并使用配置的应用入口。[Windows 环境变量展开](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-expandenvironmentstringsw)
+`default_install_path=%LOCALAPPDATA%\Programs` 与 `install_folder=MyApp` 组合后安装到 `%LOCALAPPDATA%\Programs\MyApp`。所选目录本身以 `MyApp` 结尾时，直接使用该目录。快捷方式和开机自启动按完成页的勾选设置，并使用配置的应用入口。[Windows 环境变量展开](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-expandenvironmentstringsw)
 
 填写 `app_guid` 后，同一 Windows 用户的该产品使用 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\<app_guid>`。同名登记已存在时，安装器保留原有登记和应用文件。版本和发布商分别写入 `DisplayVersion` 和 `Publisher`。[Windows 卸载登记字段](https://learn.microsoft.com/en-us/windows/win32/msi/uninstall-registry-key)
 
@@ -101,9 +102,9 @@ Node.js 项目也可以调用异步的 `pack({ resources, config, output, arch }
 
 1. 运行对应架构的安装包。在首页可直接开始安装，也可修改或浏览安装目录。生成的安装包将应用文件写入 `install_folder` 指定的子目录，示例安装包安装内置的「示例包」。
 2. 在完成页按需勾选「创建快捷方式」或「开机自启动」，再点击「完成」。两项默认未勾选。
-3. 双击安装目录中的 `<产品名>_Uinstall.exe`，或在 Windows「程序和功能」中按产品名选择卸载。卸载窗口显示目标目录，确认后显示进度和结果。程序清理登记的应用文件及入口，保留用户添加的文件。
+3. 双击安装目录中的 `Uinstall.exe`，或在 Windows「程序和功能」中按产品名选择卸载。卸载窗口显示目标目录，确认后显示进度和结果。程序清理登记的应用文件及入口，保留用户添加的文件。
 
-卸载文件名使用 `product_name`，其中 Windows 文件名不允许的字符替换为下划线。文件名仍无效或过长时，依次使用 `install_folder` 和 `InstallRs` 作为文件名前缀。
+应用负载根目录中的 `Uinstall.exe` 文件名由安装器保留。已有同名文件或目录时，打包器会提示冲突。
 
 安装期间可点击右上角关闭按钮请求取消。目录无效或安装目标中已有同名目录时，向导会弹框说明原因，可更换目录后重试。
 
@@ -146,6 +147,8 @@ language=en-US
 ## 安装插画与进度轮播
 
 把自定义插画放在 `resources/images/welcome.png`，并在 `package.conf` 中设置 `welcome_image=images/welcome.png`。打包后，安装首页和完成页使用内嵌的插画。图片缺失或无法读取时显示内置插画。
+
+设置 `loading_image=images/loading.png` 可指定安装向导初始化期间的插画。图片从资源目录读取并随安装 EXE 内嵌。省略此项、图片缺失或无法读取时使用内置加载环。欢迎页和轮播资源准备好后会自动进入安装首页。[内置加载图](assets/loading.png)
 
 在 `package.conf` 中填写图片列表和切换间隔。列表用 `|` 分隔，可混用 PNG 和 JPEG，路径从资源目录解析。
 

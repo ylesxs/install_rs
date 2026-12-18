@@ -19,7 +19,8 @@ product_publisher=My Company
 # 安装路径和文件
 
 # 首页预填的默认安装路径。可填绝对路径或以 %变量% 开头的路径。
-# 省略时使用 %LOCALAPPDATA%\InstallRs，由目标电脑展开环境变量。
+# 省略时，默认安装到 %LOCALAPPDATA%\{product_name}。
+# 配置了 install_folder 时，使用其指定的名称作为该目录名。
 default_install_path=%LOCALAPPDATA%\Programs
 
 # 安装目录追加的产品文件夹名，只填单个目录名。省略时优先使用产品名，产品名不适合作目录名时用 InstallRsApp。
@@ -42,6 +43,9 @@ language=auto
 
 # 首页和完成页的主插画。PNG 或 JPEG 路径相对于资源目录，省略或读取失败时使用内置图。
 # welcome_image=images/welcome.png
+
+# 安装界面初始化期间显示的插画。PNG 或 JPEG 路径相对于资源目录。 省略或读取失败时显示内置加载环。
+# loading_image=images/loading.png
 
 # 安装进度页的轮播图片，填写相对于资源目录的路径，用 | 分隔并按顺序播放。
 # 无有效轮播图时显示主插画，只有一张有效图时静态展示。

@@ -266,7 +266,7 @@ pub(crate) fn sample_readme() -> &'static [u8] {
     } else {
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/sample/使用说明.txt"
+            "/../../assets/sample/readme.zh-CN.txt"
         ))
     }
 }

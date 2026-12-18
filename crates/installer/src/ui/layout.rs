@@ -123,6 +123,7 @@ pub(crate) struct PageText {
 impl Wizard {
     pub(crate) fn text(self) -> PageText {
         let (title, detail, primary, secondary) = match (self.flow, self.page) {
+            (_, Page::Loading) => ("page.loading", None, None, None),
             (Flow::Install, Page::Ready) => (
                 "page.welcome",
                 Some("page.welcome_detail"),
@@ -236,6 +237,13 @@ impl Layout {
 
     pub(crate) fn content(self) -> Content {
         match (self.wizard.flow, self.wizard.page) {
+            (_, Page::Loading) => Content {
+                image: self.centered(360, 74, 216),
+                title: self.centered(516, 302, 40),
+                detail: RECT::default(),
+                location: None,
+                centered: true,
+            },
             (flow, Page::Progress(_)) => {
                 let (art_top, art_size, title_top) = if flow == Flow::Install {
                     (99, 174, 132)
@@ -435,6 +443,23 @@ mod tests {
             dpi,
             wizard: Wizard::new(flow),
             directory_focused: false,
+        }
+    }
+
+    #[test]
+    fn loading_image_fits_and_install_controls_are_hidden() {
+        for dpi in [96, 120, 144, 192] {
+            let mut layout = layout(Flow::Install, dpi);
+            layout.wizard.page = Page::Loading;
+
+            let content = layout.content();
+            assert!(content.image.top > layout.px(TITLE_BAR_HEIGHT));
+            assert!(content.image.bottom < content.title.top);
+            assert!(content.title.bottom < layout.client.bottom);
+            assert!(!layout.wizard.shows_directory());
+            assert!(Button::preferred(layout.wizard).is_none());
+            assert!(Button::CaptionClose.label(layout.wizard).is_some());
+            assert_eq!(layout.wizard.primary(), crate::ui::wizard::Action::None);
         }
     }
 

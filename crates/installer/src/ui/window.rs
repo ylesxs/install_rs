@@ -1,6 +1,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::{from_mut, from_ref};
 use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use install_rs_bundle::Bundle;
@@ -10,8 +11,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, DC_BRUSH, EndPaint, GetStockObject, HDC, InvalidateRect, PAINTSTRUCT,
-    RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RedrawWindow, ScreenToClient, SetBkColor,
-    SetDCBrushColor, SetTextColor,
+    RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ScreenToClient,
+    SetBkColor, SetDCBrushColor, SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODT_BUTTON, WM_MOUSELEAVE};
@@ -32,11 +33,12 @@ use crate::installation::install::{InstallError, InstallTask};
 use crate::installation::integration::{IntegrationResult, Package};
 use crate::installation::maintenance::{Removal, RemovalTask, uninstall_title};
 use crate::ui::layout::{Button, Layout, TITLE_BAR_HEIGHT, WIDTH, scale, window_height};
-use crate::ui::paint::Painter;
+use crate::ui::paint::{ArtworkBytes, Painter};
 use crate::ui::slideshow::SlideFrame;
 use crate::ui::theme::{Palette, Theme, ThemeColors, ThemeWatch, WM_APP_THEME_CHANGED, color_ref};
 use crate::ui::wizard::{Action, CompletionOptions, Flow, Outcome, Page, Wizard};
 
+const LOADING_TIMER: usize = usize::MAX;
 const TIMER_INTERVAL_MS: u32 = 80;
 const SLIDESHOW_FRAME_INTERVAL_MS: u32 = 16;
 
@@ -66,9 +68,14 @@ pub(crate) fn run(
             return Err(Error::from_thread());
         }
 
+        let mut wizard = Wizard::new(flow);
+        if flow == Flow::Install {
+            wizard.page = Page::Loading;
+        }
         let state = WizardWindow {
-            painter: Painter::new(config, bundle.as_deref())?,
+            painter: Painter::new(config, bundle.as_deref(), wizard.page)?,
             bundle,
+            artwork_worker: RefCell::new(None),
             slideshow_start: Cell::new(None),
             slide_frame: Cell::new(None),
             colors: config.colors,
@@ -76,7 +83,7 @@ pub(crate) fn run(
             theme_watch: RefCell::new(None),
             dpi: Cell::new(dpi),
             buttons: Cell::new(None),
-            wizard: Cell::new(Wizard::new(flow)),
+            wizard: Cell::new(wizard),
             package: RefCell::new(None),
             removal,
             directory: OnceCell::new(),
@@ -154,6 +161,16 @@ pub(crate) fn run(
             Some(WPARAM(win::UIS_INITIALIZE as usize)),
             None,
         );
+        if flow == Flow::Install {
+            // Paint the placeholder before scheduling the remaining artwork.
+            let _ = RedrawWindow(
+                Some(window.0),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            );
+            state.begin_loading(window.0, config);
+        }
         let mut message = win::MSG::default();
         loop {
             match win::GetMessageW(&mut message, None, 0, 0).0 {
@@ -246,6 +263,7 @@ impl Task {
 struct WizardWindow {
     painter: Painter,
     bundle: Option<Arc<Bundle>>,
+    artwork_worker: RefCell<Option<JoinHandle<ArtworkBytes>>>,
     slideshow_start: Cell<Option<Instant>>,
     slide_frame: Cell<Option<SlideFrame>>,
     colors: ThemeColors,
@@ -262,6 +280,52 @@ struct WizardWindow {
 }
 
 impl WizardWindow {
+    fn begin_loading(&self, hwnd: HWND, config: &SetupConfig) {
+        let bundle = self.bundle.clone();
+        let welcome = config.welcome_image.clone();
+        let slides = config.slideshow.images.clone();
+        let worker = thread::Builder::new()
+            .spawn(move || ArtworkBytes::read(bundle.as_deref(), welcome.as_deref(), &slides));
+
+        if let Ok(worker) = worker {
+            self.artwork_worker.replace(Some(worker));
+            // SAFETY: The loading timer belongs to the live window on this thread.
+            if unsafe {
+                win::SetTimer(Some(hwnd), LOADING_TIMER, SLIDESHOW_FRAME_INTERVAL_MS, None)
+            } != 0
+            {
+                return;
+            }
+            self.finish_loading(hwnd);
+        } else {
+            let images = ArtworkBytes::read(
+                self.bundle.as_deref(),
+                config.welcome_image.as_deref(),
+                &config.slideshow.images,
+            );
+            self.show_ready(hwnd, images);
+        }
+    }
+
+    fn finish_loading(&self, hwnd: HWND) {
+        // SAFETY: The timer was created for this window on the owning thread.
+        let _ = unsafe { win::KillTimer(Some(hwnd), LOADING_TIMER) };
+        let images = self
+            .artwork_worker
+            .take()
+            .and_then(|worker| worker.join().ok())
+            .unwrap_or_default();
+        self.show_ready(hwnd, images);
+    }
+
+    fn show_ready(&self, hwnd: HWND, images: ArtworkBytes) {
+        self.painter.set_artwork(images);
+        let mut wizard = self.wizard.get();
+        wizard.page = Page::Ready;
+        self.wizard.set(wizard);
+        self.show_page(hwnd);
+    }
+
     fn palette(&self) -> &Palette {
         self.colors.palette(self.theme.get())
     }
@@ -809,6 +873,19 @@ unsafe extern "system" fn window_proc(
                     return LRESULT(0);
                 }
             }
+            win::WM_TIMER
+                if wparam.0 == LOADING_TIMER && state.wizard.get().page == Page::Loading =>
+            {
+                if state
+                    .artwork_worker
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(JoinHandle::is_finished)
+                {
+                    state.finish_loading(hwnd);
+                }
+                return LRESULT(0);
+            }
             win::WM_TIMER => {
                 state.tick(hwnd, wparam.0);
                 return LRESULT(0);
@@ -826,8 +903,14 @@ unsafe extern "system" fn window_proc(
             }
             win::WM_DESTROY => {
                 drop(state.theme_watch.take());
-                if let Page::Progress(progress) = state.wizard.get().page {
-                    let _ = win::KillTimer(Some(hwnd), progress.timer);
+                match state.wizard.get().page {
+                    Page::Loading => {
+                        let _ = win::KillTimer(Some(hwnd), LOADING_TIMER);
+                    }
+                    Page::Progress(progress) => {
+                        let _ = win::KillTimer(Some(hwnd), progress.timer);
+                    }
+                    _ => {}
                 }
                 win::PostQuitMessage(0);
                 return LRESULT(0);

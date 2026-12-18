@@ -1,7 +1,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ struct Arguments {
 
 struct Resources {
     entries: Vec<Entry>,
-    files: Vec<(PathBuf, u64)>,
+    files: Vec<(usize, PathBuf)>,
 }
 
 fn main() -> ExitCode {
@@ -121,14 +121,12 @@ fn pack(args: &Arguments) -> io::Result<PathBuf> {
         .canonicalize()
         .map_err(|error| at(&args.config, error))?;
     let Resources { entries, files } = resources(&root, &config)?;
-    let index = Index {
+    let mut index = Index {
         config: fs::read_to_string(&config).map_err(|error| at(&config, error))?,
         entries,
     };
     let mut settings = Settings::parse(&index.config)?;
     settings.check(&index)?;
-    settings.check_uninstaller_path(&index)?;
-    let encoded = index.encode()?;
 
     let parent = args
         .output
@@ -172,20 +170,15 @@ fn pack(args: &Arguments) -> io::Result<PathBuf> {
             .join(application);
         icon::inherit(&stage.0, &application).map_err(|error| at(&stage.0, error.into()))?;
     }
-    let mut writer = OpenOptions::new().append(true).open(&stage.0)?;
-    let engine_len = writer.metadata()?.len();
-    for (path, length) in files {
+    let mut writer = OpenOptions::new().write(true).open(&stage.0)?;
+    let engine_len = writer.seek(SeekFrom::End(0))?;
+    for (entry, path) in files {
         let mut source = File::open(&path).map_err(|error| at(&path, error))?;
-        let copied = io::copy(&mut (&mut source).take(length), &mut writer)
+        index.entries[entry]
+            .write_data(&mut source, &mut writer)
             .map_err(|error| at(&path, error))?;
-        if copied != length || source.read(&mut [0])? != 0 {
-            return Err(input_error(format!(
-                "'{}' changed size while being packed",
-                path.display()
-            )));
-        }
     }
-    write_footer(&mut writer, engine_len, &encoded)?;
+    write_footer(&mut writer, engine_len, &index)?;
     writer.sync_all()?;
     drop(writer);
     publish(&stage.0, &output).map_err(|error| at(&output, error))?;
@@ -224,11 +217,12 @@ fn resources(root: &Path, config: &Path) -> io::Result<Resources> {
                     .ok_or_else(|| input_error("resource names must be valid Unicode"))?,
             )?;
             let length = if info.is_dir() { 0 } else { info.len() };
+            let entry = entries.len();
             entries.push(Entry::new(path, info.is_dir(), length));
             if info.is_dir() {
                 folders.push(full_path);
             } else {
-                files.push((full_path, length));
+                files.push((entry, full_path));
             }
         }
     }

@@ -8,6 +8,7 @@ use crate::ui::theme::ThemeColors;
 pub(crate) struct SetupConfig {
     pub(crate) language: Option<String>,
     pub(crate) welcome_image: Option<String>,
+    pub(crate) loading_image: Option<String>,
     pub(crate) slideshow: SlideshowConfig,
     pub(crate) colors: ThemeColors,
 }
@@ -54,6 +55,7 @@ impl SetupConfig {
         Self {
             language: entries.remove("language"),
             welcome_image: entries.remove("welcome_image"),
+            loading_image: entries.remove("loading_image"),
             slideshow,
             colors: ThemeColors::from_entries(&entries),
         }
@@ -65,11 +67,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn welcome_image_uses_the_configured_resource_name() {
-        let settings = SetupConfig::parse("welcome_image=图片/Welcome Image.png\n");
+    fn configured_images_keep_their_resource_names() {
+        let settings = SetupConfig::parse(
+            "welcome_image=图片/Welcome Image.png\nloading_image=图片/Loading Image.jpg\n",
+        );
         assert_eq!(
             settings.welcome_image.as_deref(),
             Some("图片/Welcome Image.png")
+        );
+        assert_eq!(
+            settings.loading_image.as_deref(),
+            Some("图片/Loading Image.jpg")
         );
     }
 

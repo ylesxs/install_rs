@@ -42,6 +42,7 @@ pub(crate) struct Progress {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Page {
+    Loading,
     #[default]
     Ready,
     Progress(Progress),
@@ -94,7 +95,7 @@ impl Wizard {
                 });
                 Action::Start(self.last_timer)
             }
-            Page::Progress(_) => Action::None,
+            Page::Loading | Page::Progress(_) => Action::None,
             Page::Result(Outcome::Success) if self.flow == Flow::Install => {
                 Action::Finish(self.completion)
             }

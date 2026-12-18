@@ -161,17 +161,13 @@ fn default_directory(settings: Option<&Settings>) -> Option<PathBuf> {
         && let Some(path) = expand_directory(configured)
         && check_path(&path).is_ok()
     {
-        if path
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case(&settings.install_folder))
-        {
-            return path.parent().map(Path::to_path_buf);
-        }
         return Some(path);
     }
+
+    let folder = settings.map_or("InstallRs", |settings| settings.install_folder.as_str());
     known_folder(&FOLDERID_LocalAppData)
         .ok()
-        .map(|path| path.join("InstallRs"))
+        .map(|path| path.join(folder))
 }
 
 fn expand_directory(configured: &str) -> Option<PathBuf> {
@@ -380,6 +376,29 @@ impl Drop for DirectoryEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_to_the_application_folder_under_local_app_data() {
+        let local_app_data = known_folder(&FOLDERID_LocalAppData).unwrap();
+        let settings = Settings::parse("product_name=示例应用 My App").unwrap();
+        assert_eq!(
+            default_directory(Some(&settings)),
+            Some(local_app_data.join("示例应用 My App"))
+        );
+
+        let settings = Settings::parse("product_name=Demo\ninstall_folder=Custom Folder").unwrap();
+        assert_eq!(
+            default_directory(Some(&settings)),
+            Some(local_app_data.join("Custom Folder"))
+        );
+
+        let settings =
+            Settings::parse("product_name=Demo\ndefault_install_path=C:\\Apps\\Demo").unwrap();
+        assert_eq!(
+            default_directory(Some(&settings)),
+            Some(PathBuf::from(r"C:\Apps\Demo"))
+        );
+    }
 
     #[test]
     fn accepts_chinese_spaces_and_unc_paths() {

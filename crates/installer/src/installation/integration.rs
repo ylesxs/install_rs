@@ -6,7 +6,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
-use install_rs_bundle::{LAUNCHER, MARKER};
+use install_rs_bundle::{LAUNCHER, MARKER, UNINSTALLER_EXE};
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_DELETE, MoveFileW,
@@ -82,10 +82,12 @@ impl Package {
     }
 
     pub(crate) fn executable(&self) -> PathBuf {
-        match &self.receipt {
-            Some(receipt) => self.root.join(receipt.executable_name()),
-            None => self.root.join(PACKAGE_EXE),
-        }
+        let executable = if self.receipt.is_some() {
+            UNINSTALLER_EXE
+        } else {
+            PACKAGE_EXE
+        };
+        self.root.join(executable)
     }
 
     fn uninstall_command(&self) -> OsString {
@@ -222,10 +224,7 @@ impl Package {
         if key.get(w!("InstallRsReceipt"))?.is_some() != self.receipt.is_some() {
             return Err(tr("package.invalid_receipt").to_owned());
         }
-        if self
-            .receipt
-            .as_ref()
-            .is_some_and(|receipt| receipt.named_uninstaller)
+        if self.receipt.is_some()
             && key.get(w!("UninstallString"))?.as_deref()
                 != Some(self.uninstall_command().as_os_str())
         {
@@ -558,6 +557,7 @@ pub(crate) fn unique_id() -> IntegrationResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::installation::install::{SAMPLE_IMAGE, SAMPLE_README, SAMPLE_RESOURCES};
     use crate::installation::maintenance::uninstall;
 
     struct Scratch(PathBuf);
@@ -595,15 +595,11 @@ mod tests {
         let scratch = Scratch::new();
         let path = scratch.0.join("安装 目录 & 示例");
         let root = path.join(PACKAGE_DIR);
-        fs::create_dir_all(root.join("资源")).unwrap();
+        fs::create_dir_all(root.join(SAMPLE_RESOURCES)).unwrap();
         let package = Package::new(root).unwrap();
         fs::write(package.root.join(PACKAGE_ID), &package.id).unwrap();
         fs::write(package.executable(), b"launcher").unwrap();
-        for name in [
-            crate::installation::install::SAMPLE_README,
-            crate::installation::install::SAMPLE_IMAGE,
-            i18n::INSTALLED_LANGUAGE,
-        ] {
+        for name in [SAMPLE_README, SAMPLE_IMAGE, i18n::INSTALLED_LANGUAGE] {
             fs::write(package.root.join(name), b"example").unwrap();
         }
         let extra = package.root.join("用户文件.txt");

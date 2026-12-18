@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::ptr::{NonNull, null, null_mut};
 use std::time::Duration;
 
@@ -21,11 +22,44 @@ use crate::ui::slideshow::{SlideFrame, frame_at};
 use crate::ui::theme::Palette;
 use crate::ui::wizard::{Outcome, Page};
 
-pub(crate) struct Painter {
-    image: Picture,
+const LOADING_IMAGE: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/loading.png"
+));
+
+#[derive(Default)]
+pub(crate) struct ArtworkBytes {
+    welcome: Option<Vec<u8>>,
+    slides: Vec<Vec<u8>>,
+}
+
+impl ArtworkBytes {
+    pub(crate) fn read(bundle: Option<&Bundle>, welcome: Option<&str>, slides: &[String]) -> Self {
+        Self {
+            welcome: welcome.and_then(|name| read_picture(bundle, name)),
+            slides: slides
+                .iter()
+                .filter_map(|name| read_picture(bundle, name))
+                .collect(),
+        }
+    }
+}
+
+fn read_picture(bundle: Option<&Bundle>, name: &str) -> Option<Vec<u8>> {
+    bundle?.read_resource(name).ok().flatten()
+}
+
+#[derive(Default)]
+struct Artwork {
+    image: Option<Picture>,
     slides: Vec<Picture>,
-    slide_interval: Duration,
     fade_attributes: Option<Resource<gdi::GpImageAttributes>>,
+}
+
+pub(crate) struct Painter {
+    default_image: Picture,
+    artwork: RefCell<Artwork>,
+    slide_interval: Duration,
     family: Resource<gdi::GpFontFamily>,
     format: Resource<gdi::GpStringFormat>,
     left_format: Resource<gdi::GpStringFormat>,
@@ -34,38 +68,22 @@ pub(crate) struct Painter {
 }
 
 impl Painter {
-    pub(crate) fn new(config: &SetupConfig, bundle: Option<&Bundle>) -> Result<Self> {
+    pub(crate) fn new(config: &SetupConfig, bundle: Option<&Bundle>, page: Page) -> Result<Self> {
         let session = PaintSession::new()?;
-        let load_picture = |path: &str| {
-            let bytes = bundle?.read_resource(path).ok().flatten()?;
-            Picture::load(&bytes).ok()
+        let image = if page == Page::Loading {
+            let custom = config
+                .loading_image
+                .as_deref()
+                .and_then(|name| read_picture(bundle, name))
+                .and_then(|bytes| Picture::load(&bytes).ok());
+            Some(custom.map_or_else(|| Picture::load(LOADING_IMAGE), Ok)?)
+        } else {
+            None
         };
-        let image = config
-            .welcome_image
-            .as_deref()
-            .and_then(load_picture)
-            .map_or_else(|| Picture::load(&WELCOME_IMAGE), Ok)?;
-        let mut slides: Vec<_> = config
-            .slideshow
-            .images
-            .iter()
-            .map(String::as_str)
-            .filter_map(load_picture)
-            .collect();
+        let default_image = Picture::load(&WELCOME_IMAGE)?;
 
         // SAFETY: Each constructor writes an owned object and the matching disposer is used.
         unsafe {
-            let fade_attributes = if slides.len() > 1 {
-                Resource::new(gdi::GdipDisposeImageAttributes, |out| {
-                    gdi::GdipCreateImageAttributes(out)
-                })
-                .ok()
-            } else {
-                None
-            };
-            if fade_attributes.is_none() {
-                slides.truncate(1);
-            }
             let family = Resource::new(gdi::GdipDeleteFontFamily, |out| {
                 gdi::GdipCreateFontFamilyFromName(w!("Microsoft YaHei UI"), null_mut(), out)
             })
@@ -75,10 +93,12 @@ impl Painter {
                 })
             })?;
             Ok(Self {
-                image,
-                slides,
+                default_image,
+                artwork: RefCell::new(Artwork {
+                    image,
+                    ..Artwork::default()
+                }),
                 slide_interval: config.slideshow.interval,
-                fade_attributes,
                 family,
                 format: text_format(gdi::StringAlignmentCenter)?,
                 left_format: text_format(gdi::StringAlignmentNear)?,
@@ -88,12 +108,44 @@ impl Painter {
         }
     }
 
+    pub(crate) fn set_artwork(&self, bytes: ArtworkBytes) {
+        let image = bytes.welcome.and_then(|bytes| Picture::load(&bytes).ok());
+        let mut slides: Vec<_> = bytes
+            .slides
+            .into_iter()
+            .filter_map(|bytes| Picture::load(&bytes).ok())
+            .collect();
+        let fade_attributes = if slides.len() > 1 {
+            // SAFETY: The constructor and disposer manage an owned GDI+ object on this thread.
+            unsafe {
+                Resource::new(gdi::GdipDisposeImageAttributes, |out| {
+                    gdi::GdipCreateImageAttributes(out)
+                })
+            }
+            .ok()
+        } else {
+            None
+        };
+        if fade_attributes.is_none() {
+            slides.truncate(1);
+        }
+        self.artwork.replace(Artwork {
+            image,
+            slides,
+            fade_attributes,
+        });
+    }
+
     pub(crate) fn has_animation(&self) -> bool {
-        self.slides.len() > 1
+        self.artwork.borrow().slides.len() > 1
     }
 
     pub(crate) fn slide_frame(&self, elapsed: Duration) -> Option<SlideFrame> {
-        frame_at(self.slides.len(), self.slide_interval, elapsed)
+        frame_at(
+            self.artwork.borrow().slides.len(),
+            self.slide_interval,
+            elapsed,
+        )
     }
 
     pub(crate) fn page(
@@ -108,6 +160,8 @@ impl Painter {
         let page = layout.wizard.page;
         let copy = layout.wizard.text();
         let failed = page == Page::Result(Outcome::Failure);
+        let artwork = self.artwork.borrow();
+        let image = artwork.image.as_ref().unwrap_or(&self.default_image);
         let content = layout.content();
         let format = if content.centered {
             &self.format
@@ -118,26 +172,34 @@ impl Painter {
             canvas.background(layout.client, 0, layout.client.bottom, palette.background)?;
             if let (Page::Progress(_), Some(frame)) = (page, frame) {
                 let area = layout.slideshow_area();
-                if self.draw_slide(canvas, area, frame).is_err() {
+                if Self::draw_slide(&artwork, canvas, area, frame).is_err() {
                     canvas.background(area, area.top, layout.client.bottom, palette.background)?;
-                    self.image.draw(canvas, content.image, null())?;
+                    image.draw(canvas, content.image, null())?;
                 }
             } else {
-                self.image.draw(canvas, content.image, null())?;
+                image.draw(canvas, content.image, null())?;
             }
+            let (title_style, title_color) = if page == Page::Loading {
+                ((layout.px(16), gdi::FontStyleRegular), palette.detail_text)
+            } else {
+                (
+                    (
+                        layout.px(if content.centered { 29 } else { 26 }),
+                        gdi::FontStyleBold,
+                    ),
+                    if failed {
+                        palette.error_text
+                    } else {
+                        palette.text
+                    },
+                )
+            };
             self.draw_text(
                 canvas,
                 copy.title,
                 content.title,
-                (
-                    layout.px(if content.centered { 29 } else { 26 }),
-                    gdi::FontStyleBold,
-                ),
-                if failed {
-                    palette.error_text
-                } else {
-                    palette.text
-                },
+                title_style,
+                title_color,
                 format,
             )?;
             if let Some(detail) = detail_override
@@ -175,15 +237,15 @@ impl Painter {
         })
     }
 
-    fn draw_slide(&self, canvas: &Canvas, area: RECT, frame: SlideFrame) -> Result<()> {
+    fn draw_slide(artwork: &Artwork, canvas: &Canvas, area: RECT, frame: SlideFrame) -> Result<()> {
         match frame {
-            SlideFrame::Still(index) => self.slides[index].draw(canvas, area, null()),
+            SlideFrame::Still(index) => artwork.slides[index].draw(canvas, area, null()),
             SlideFrame::Fade { from, to, blend } => {
-                let Some(attributes) = &self.fade_attributes else {
-                    return self.slides[from].draw(canvas, area, null());
+                let Some(attributes) = &artwork.fade_attributes else {
+                    return artwork.slides[from].draw(canvas, area, null());
                 };
-                self.slides[from].draw_faded(canvas, area, attributes, 1.0 - blend)?;
-                self.slides[to].draw_faded(canvas, area, attributes, blend)
+                artwork.slides[from].draw_faded(canvas, area, attributes, 1.0 - blend)?;
+                artwork.slides[to].draw_faded(canvas, area, attributes, blend)
             }
         }
     }

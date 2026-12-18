@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use install_rs_bundle::{Bundle, RECEIPT, UNINSTALLER_SUFFIX};
+use install_rs_bundle::{Bundle, RECEIPT, UNINSTALLER_EXE};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -38,9 +38,7 @@ pub(crate) fn run_if_requested(image: &Path, bundle: Option<&Bundle>) -> Option<
         .file_name()
         .filter(|_| bundle.is_none())
         .and_then(OsStr::to_str);
-    let named_uninstaller = filename
-        .and_then(|name| name.get(name.len().checked_sub(UNINSTALLER_SUFFIX.len())?..))
-        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(UNINSTALLER_SUFFIX));
+    let named_uninstaller = filename.is_some_and(|name| name.eq_ignore_ascii_case(UNINSTALLER_EXE));
     let installed =
         named_uninstaller || filename.is_some_and(|name| name.eq_ignore_ascii_case(PACKAGE_EXE));
     if command.is_none() && !installed {
