@@ -397,3 +397,9 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 
 - README 调整为两行三列，上排显示安装首页、进度和完成，下排显示卸载确认、进度和完成。点击各图可查看原图。
 - 三张卸载图为 Windows 11 中文深色模式下 x64 示例的实拍，200% 缩放，分辨率 1200 × 688。已核对卸载进度画面显示 50%，示例卸载正常完成，应用文件和登记被清理，测试添加的用户文件得到保留。
+
+## 2026-12-18 · npm 公开发布包名调整
+
+- npm 对原名称的相似性校验返回 E403。按注册表给出的 scope 改为 `@ylesxs/install-rs-pack`，工作区和锁文件已同步。文档、Node.js 导入示例和 Agent Skill 使用 scoped 包名。
+- 发布工作流从 npm 清单计算归档名，构建验证与发布使用同一文件名和校验值。已验证工作流语法及当前版本的归档名 `ylesxs-install-rs-pack-0.1.0.tgz`。
+- 已重打本地 npm 归档，离线安装后验证 CommonJS、ESM、x86 和 x64 独立 EXE、原生命令和 scoped npx 入口。首版待在 `@ylesxs` scope 下公开发布。[发布说明](../README.md#npm-打包与-github-自动发布)

@@ -5,6 +5,6 @@
     "packages/install-rs-pack"
   ],
   "scripts": {
-    "pack:npm": "npm pack --workspace install-rs-pack --pack-destination target/distribution"
+    "pack:npm": "npm pack --workspace @ylesxs/install-rs-pack --pack-destination target/distribution"
   }
 }

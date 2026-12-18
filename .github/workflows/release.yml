@@ -16,7 +16,7 @@ jobs:
   build:
     runs-on: windows-2025
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      tarball_name: ${{ steps.version.outputs.tarball_name }}
       tarball_sha256: ${{ steps.package.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,7 +55,8 @@ jobs:
                   throw "Push a release tag matching the package version in the form vMAJOR.MINOR.PATCH."
               }
           }
-          "version=$version" >> $env:GITHUB_OUTPUT
+          $basename = $package.name.TrimStart('@').Replace('/', '-')
+          "tarball_name=$basename-$version.tgz" >> $env:GITHUB_OUTPUT
 
       - name: Test and build the Windows installer and CLI
         shell: pwsh
@@ -82,11 +83,11 @@ jobs:
         id: package
         shell: pwsh
         env:
-          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+          PACKAGE_TARBALL: ${{ steps.version.outputs.tarball_name }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           npm run pack:npm
-          $tarball = Get-Item -LiteralPath "target/distribution/install-rs-pack-$env:PACKAGE_VERSION.tgz"
+          $tarball = Get-Item -LiteralPath (Join-Path 'target/distribution' $env:PACKAGE_TARBALL)
           $smoke = Join-Path $env:RUNNER_TEMP 'install-rs-npm-smoke'
           $resources = Join-Path $smoke 'resources'
           New-Item -ItemType Directory -Path $resources | Out-Null
@@ -108,7 +109,7 @@ jobs:
           import assert from 'node:assert/strict';
           import { stat } from 'node:fs/promises';
           import { resolve } from 'node:path';
-          import { pack } from 'install-rs-pack';
+          import { pack } from '@ylesxs/install-rs-pack';
 
           for (const arch of ['x64', 'x86']) {
               const output = `Smoke API & ${arch}.exe`;
@@ -151,9 +152,9 @@ jobs:
       - name: Publish the verified tarball
         shell: bash
         env:
-          PACKAGE_VERSION: ${{ needs.build.outputs.version }}
+          PACKAGE_TARBALL: ${{ needs.build.outputs.tarball_name }}
           PACKAGE_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
         run: |
-          tarball="distribution/install-rs-pack-$PACKAGE_VERSION.tgz"
+          tarball="distribution/$PACKAGE_TARBALL"
           printf '%s  %s\n' "$PACKAGE_SHA256" "$tarball" | sha256sum --check
           npm publish "$tarball" --access public --ignore-scripts

@@ -68,10 +68,10 @@ package.conf
 
 `--arch` 默认为 `x64`，可指定 `x86`。CLI 将 `package.conf` 中的设置和资源嵌入 `MyAppSetup.exe`，发布时只需分发生成的 EXE。
 
-npm 发布后也可以在 Windows 上用 Node.js 18 或更新版本运行同一个命令。npm 包自带原生 CLI 和两种模板。
+发布后可在 Windows 上使用 Node.js 18 或更新版本运行 `@ylesxs/install-rs-pack`。npm 包自带原生 CLI 和两种模板。
 
 ```powershell
-npx install-rs-pack --resources .\resources --config .\package.conf --output .\out\MyAppSetup.exe --arch x64
+npx @ylesxs/install-rs-pack --resources .\resources --config .\package.conf --output .\out\MyAppSetup.exe --arch x64
 ```
 
 Node.js 项目也可以调用异步的 `pack({ resources, config, output, arch })`，获取生成的 EXE 绝对路径。npm 包随附适合 agent 调用的说明。[函数式 API](packages/install-rs-pack/README.md#nodejs-api) · [Agent skill](packages/install-rs-pack/skills/install-rs-pack/SKILL.md)
@@ -199,18 +199,25 @@ rustup target add i686-pc-windows-msvc
 
 ## npm 打包与 GitHub 自动发布
 
-生成原生 CLI 后，在仓库根目录生成 npm 归档。以当前版本为例，产物路径是 `target\distribution\install-rs-pack-0.1.0.tgz`。
+生成原生 CLI 后，在仓库根目录生成 npm 归档。以当前版本为例，`@ylesxs/install-rs-pack` 的产物路径是 `target\distribution\ylesxs-install-rs-pack-0.1.0.tgz`。
 
 ```powershell
 npm ci
 npm run pack:npm
-npm install -g .\target\distribution\install-rs-pack-0.1.0.tgz
+npm install -g .\target\distribution\ylesxs-install-rs-pack-0.1.0.tgz
 install-rs-pack --help
 ```
 
 推送到 `main`、提交拉取请求或手动运行时，工作流验证 Windows x86、x64 构建。工作流从实际生成的 npm 归档安装打包器并分别生成两种架构的安装包，同次运行的产物保存在 GitHub Actions 的 `install-rs-distribution` 中。[发布工作流](.github/workflows/release.yml)
 
-首次启用时，在 npm 上为 `install-rs-pack` 配置 GitHub Trusted Publisher，填写仓库所有者 `ylesxs`、仓库名 `install_rs` 和工作流文件名 `release.yml`，并允许直接执行 `npm publish`。如果包尚未在 npm 创建，由包所有者先用验证过的 `.tgz` 完成首发，再为后续版本设置可信发布。[npm 可信发布文档](https://docs.npmjs.com/trusted-publishers/)
+包尚未在 npm 创建时，使用有权向 `@ylesxs` 发布的账号登录，再公开发布验证过的首版归档。[npm scope 包的公开发布](https://docs.npmjs.com/creating-and-publishing-scoped-public-packages/)
+
+```powershell
+npm login --registry https://registry.npmjs.org/
+npm publish .\target\distribution\ylesxs-install-rs-pack-0.1.0.tgz --access public --ignore-scripts
+```
+
+首版发布后，在 npm 的 `@ylesxs/install-rs-pack` 包设置中添加 GitHub Trusted Publisher。仓库所有者填 `ylesxs`，仓库名填 `install_rs`，工作流文件名填 `release.yml`，环境名留空，并允许直接执行 `npm publish`。[npm 可信发布文档](https://docs.npmjs.com/trusted-publishers/)
 
 发布后续版本时，同步更新根 `Cargo.toml` 的工作区版本和 `packages/install-rs-pack/package.json` 的版本，更新两份锁文件并提交。推送同版本的 `vMAJOR.MINOR.PATCH` 标签后，发布任务会校验并上传该次 Windows 构建验证过的 `.tgz`。
 

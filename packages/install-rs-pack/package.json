@@ -1,5 +1,5 @@
 {
-  "name": "install-rs-pack",
+  "name": "@ylesxs/install-rs-pack",
   "version": "0.1.0",
   "description": "Build a standalone Windows installer from a resource directory and configuration file.",
   "license": "MIT",
