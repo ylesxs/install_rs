@@ -413,3 +413,8 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - 在 Windows 11 x64（Build 26300、200% 缩放）移走打包输入后实测 x86 和 x64 安装。从安装包到卸载 EXE 的四种图标尺寸均与源 EXE 的图标资源一致。双击卸载可以清理安装文件和卸载登记，并保留用户添加的文件。
 - 两种架构分别通过 35 项 Rust 测试及 Clippy。已离线安装本地 `@ylesxs/install-rs-pack@0.1.1` 归档，验证 Node.js API 可生成 x86、x64 EXE 以及由 `app-builder-bin` 生成的 gzip v2 `.blockmap` 和 SHA-512。本次归档待发布，Windows 10 实机验收待完成。
 - 按要求将本次交付版本调整为 `0.1.2`，同步 Cargo 和 npm 清单及锁文件。已重建 x86、x64 模板及 npm 归档，从归档离线打包两种架构并核对生成的 EXE 产品版本。
+
+### npm 发布归档路径修复
+
+- 发布步骤用 `./distribution/` 指定本地归档，SHA-256 校验和发布命令读取同一个文件。
+- 用 npm 11.21.3 的参数解析器复现旧路径被解析为 GitHub SSH 地址。已用 0.1.2 的实际归档离线验证修复后的路径，待 GitHub Actions 发布验证。

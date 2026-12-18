@@ -155,6 +155,6 @@ jobs:
           PACKAGE_TARBALL: ${{ needs.build.outputs.tarball_name }}
           PACKAGE_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
         run: |
-          tarball="distribution/$PACKAGE_TARBALL"
+          tarball="./distribution/$PACKAGE_TARBALL"
           printf '%s  %s\n' "$PACKAGE_SHA256" "$tarball" | sha256sum --check
           npm publish "$tarball" --access public --ignore-scripts
