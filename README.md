@@ -189,7 +189,7 @@ rustup target add i686-pc-windows-msvc
 .\scripts\package-windows.ps1 -Architecture x86
 ```
 
-脚本从 Cargo 读取版本号，在 `target\distribution` 下生成 `InstallRs-0.1.2-windows-x64.exe` 或 `InstallRs-0.1.2-windows-x86.exe` 安装器模板，以及 SHA-256 校验文件和许可副本。直接运行模板时会提示使用打包器生成安装包。当前 0.1.2 候选包尚未签名。
+脚本从 Cargo 读取版本号，在 `target\distribution` 下生成 `InstallRs-0.1.3-windows-x64.exe` 或 `InstallRs-0.1.3-windows-x86.exe` 安装器模板，以及 SHA-256 校验文件和许可副本。直接运行模板时会提示使用打包器生成安装包。当前 0.1.3 候选包尚未签名。
 
 生成两种架构的模板后，在面向 x86 目标的开发人员 PowerShell 中构建自带模板的打包 CLI。
 
@@ -216,12 +216,12 @@ rustup target add i686-pc-windows-msvc
 
 ## npm 打包与 GitHub 自动发布
 
-生成原生 CLI 后，在仓库根目录生成 npm 归档。以当前版本为例，`@ylesxs/install-rs-pack` 的产物路径是 `target\distribution\ylesxs-install-rs-pack-0.1.2.tgz`。
+生成原生 CLI 后，在仓库根目录生成 npm 归档。以当前版本为例，`@ylesxs/install-rs-pack` 的产物路径是 `target\distribution\ylesxs-install-rs-pack-0.1.3.tgz`。
 
 ```powershell
 npm ci
 npm run pack:npm
-npm install -g .\target\distribution\ylesxs-install-rs-pack-0.1.2.tgz
+npm install -g .\target\distribution\ylesxs-install-rs-pack-0.1.3.tgz
 install-rs-pack --help
 ```
 
@@ -231,7 +231,7 @@ install-rs-pack --help
 
 ```powershell
 npm login --registry https://registry.npmjs.org/
-npm publish .\target\distribution\ylesxs-install-rs-pack-0.1.2.tgz --access public --ignore-scripts
+npm publish .\target\distribution\ylesxs-install-rs-pack-0.1.3.tgz --access public --ignore-scripts
 ```
 
 首版发布后，在 npm 的 `@ylesxs/install-rs-pack` 包设置中添加 GitHub Trusted Publisher。仓库所有者填 `ylesxs`，仓库名填 `install_rs`，工作流文件名填 `release.yml`，环境名留空，并允许直接执行 `npm publish`。[npm 可信发布文档](https://docs.npmjs.com/trusted-publishers/)
