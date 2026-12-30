@@ -479,3 +479,5 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - 同步 Cargo 工作区和 npm 包版本到 0.1.3。本版包含资源压缩、启动占位图、`app_name` 文件属性、固定卸载入口 `Uinstall.exe` 和 CLI 统一安装入口。
 - Windows 11 x64（Build 26300）上，x86 和 x64 各通过 43 项 Rust 测试、格式检查和 Clippy。重建了两种模板和 npm 归档。CLI 实测核对了两种安装包的架构、文件属性、配置和负载字节。
 - 推送 `v0.1.3` 标签触发 GitHub Actions 验证并发布 npm 包。Windows 10 实机验收待完成。
+- GitHub Actions 的 Windows 构建、npm 归档验证和发布均通过。npm 最新版本为 `@ylesxs/install-rs-pack@0.1.3`。[发布运行](https://github.com/ylesxs/install_rs/actions/runs/50711079919)
+- `electron-template` 已锁定 0.1.3 并设置 `app_name`。在 Windows 11 x64 上用实际 x64 应用和 x86 测试负载验证了 EXE 文件属性、压缩负载、内嵌更新配置、v2 `.blockmap` 和 `latest.yml`。使用 `electron-updater` 从旧的 x64 安装包经 HTTP Range 重建了新版 EXE，SHA-512 一致。测试涵盖差分下载与重建，原地安装仍待支持。
