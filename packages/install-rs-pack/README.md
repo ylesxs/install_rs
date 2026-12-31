@@ -10,6 +10,19 @@ Use `--arch x86` to generate a 32-bit installer. The default is `x64`. Copy the 
 
 Set `launch_on_finish=true` in `package.conf` to close the wizard and then start the application when the user clicks **Finish** after installation or an update. This option defaults to `false`. Set `app_exe` to an EXE in the payload, or use the default `<product_name>.exe`.
 
+## Localized progress images
+
+Use language tags to select slides for the install and update progress pages. Paths are relative to the resource directory.
+
+```ini
+language=auto
+progress_images=slides/shared.png
+progress_images.zh-CN=slides/zh/01.png|slides/zh/02.png
+progress_images.en=slides/en/01.png|slides/en/02.png
+```
+
+The installer tries the full locale, its parent tags, the built-in translation locale when applicable, and finally the shared list. It skips missing or unreadable images and uses the first list with a valid image. A single image stays visible. If all lists fail, the welcome illustration is shown.
+
 ## Node.js API
 
 Install the package in your project with `npm install @ylesxs/install-rs-pack`.

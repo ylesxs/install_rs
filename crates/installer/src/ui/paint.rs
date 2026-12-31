@@ -15,8 +15,8 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 use crate::WELCOME_IMAGE;
-use crate::config::SetupConfig;
-use crate::i18n::{format_text, tr, wide};
+use crate::config::{SetupConfig, SlideshowConfig};
+use crate::i18n::{format_text, resource_tags, tr, wide};
 use crate::ui::layout::{Button, Layout};
 use crate::ui::slideshow::{SlideFrame, frame_at};
 use crate::ui::theme::Palette;
@@ -27,19 +27,29 @@ const LOADING_IMAGE: &[u8] = include_bytes!(concat!(
     "/../../assets/loading.png"
 ));
 
+type ImageBytes = Vec<u8>;
+
 #[derive(Default)]
 pub(crate) struct ArtworkBytes {
-    welcome: Option<Vec<u8>>,
-    slides: Vec<Vec<u8>>,
+    welcome: Option<ImageBytes>,
+    slide_lists: Vec<Vec<ImageBytes>>,
 }
 
 impl ArtworkBytes {
-    pub(crate) fn read(bundle: Option<&Bundle>, welcome: Option<&str>, slides: &[String]) -> Self {
+    pub(crate) fn read(
+        bundle: Option<&Bundle>,
+        welcome: Option<&str>,
+        slides: &SlideshowConfig,
+    ) -> Self {
         Self {
             welcome: welcome.and_then(|name| read_picture(bundle, name)),
-            slides: slides
-                .iter()
-                .filter_map(|name| read_picture(bundle, name))
+            slide_lists: slides
+                .image_lists(resource_tags())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|name| read_picture(bundle, name))
+                        .collect()
+                })
                 .collect(),
         }
     }
@@ -110,11 +120,17 @@ impl Painter {
 
     pub(crate) fn set_artwork(&self, bytes: ArtworkBytes) {
         let image = bytes.welcome.and_then(|bytes| Picture::load(&bytes).ok());
-        let mut slides: Vec<_> = bytes
-            .slides
+        // Keep one language per slideshow. An entire list may fail to decode.
+        let mut slides = bytes
+            .slide_lists
             .into_iter()
-            .filter_map(|bytes| Picture::load(&bytes).ok())
-            .collect();
+            .map(|list| {
+                list.into_iter()
+                    .filter_map(|bytes| Picture::load(&bytes).ok())
+                    .collect::<Vec<_>>()
+            })
+            .find(|list| !list.is_empty())
+            .unwrap_or_default();
         let fade_attributes = if slides.len() > 1 {
             // SAFETY: The constructor and disposer manage an owned GDI+ object on this thread.
             unsafe {
@@ -845,5 +861,37 @@ fn check(status: gdi::Status) -> Result<()> {
             E_FAIL,
             format_text("paint.status", &[("code", &status.0)]),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slideshow_skips_broken_lists_without_mixing_valid_languages() {
+        let painter = Painter::new(&SetupConfig::default(), None, Page::Loading).unwrap();
+        let broken = b"invalid image".to_vec();
+        let image = LOADING_IMAGE.to_vec();
+        painter.set_artwork(ArtworkBytes {
+            welcome: None,
+            slide_lists: vec![
+                vec![],
+                vec![broken.clone()],
+                vec![broken.clone(), image.clone()],
+                vec![image.clone(), image.clone()],
+            ],
+        });
+        assert_eq!(
+            painter.slide_frame(Duration::ZERO),
+            Some(SlideFrame::Still(0))
+        );
+        assert!(!painter.has_animation());
+
+        painter.set_artwork(ArtworkBytes {
+            welcome: None,
+            slide_lists: vec![vec![broken]],
+        });
+        assert_eq!(painter.slide_frame(Duration::ZERO), None);
     }
 }

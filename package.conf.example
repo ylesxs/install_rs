@@ -62,9 +62,16 @@ language=auto
 # 安装界面初始化期间显示的插画。PNG 或 JPEG 路径相对于资源目录。 省略或读取失败时显示内置加载环。
 # loading_image=images/loading.png
 
-# 安装进度页的轮播图片，填写相对于资源目录的路径，用 | 分隔并按顺序播放。
-# 无有效轮播图时显示主插画，只有一张有效图时静态展示。
+# 安装和更新进度页的通用轮播图。路径相对于资源目录，用 | 分隔并按顺序播放。
 # progress_images=slides/01.png|slides/02.jpg
+
+# 可按界面语言指定轮播图。language=auto 时跟随 Windows 显示语言。
+# 例如 en-GB 先找 en-GB，再找 en，使用内置英文翻译时还会尝试 en-US。
+# progress_images.zh-CN=slides/zh/01.png|slides/zh/02.jpg
+# progress_images.en-US=slides/us/01.png|slides/us/02.jpg
+# progress_images.en=slides/en/01.png|slides/en/02.jpg
+# 只播放第一组含有效图片的列表。没有匹配时使用通用 progress_images，再回退到主插画。
+# 缺失或损坏的图片会跳过。只有一张有效图时静态展示。
 
 # 每张轮播图的切换间隔，单位为毫秒，填正整数。省略或无效时为 3000。
 progress_interval_ms=3000

@@ -316,7 +316,7 @@ impl WizardWindow {
     fn begin_loading(&self, hwnd: HWND, config: &SetupConfig) {
         let bundle = self.bundle.clone();
         let welcome = config.welcome_image.clone();
-        let slides = config.slideshow.images.clone();
+        let slides = config.slideshow.clone();
         let worker = thread::Builder::new()
             .spawn(move || ArtworkBytes::read(bundle.as_deref(), welcome.as_deref(), &slides));
 
@@ -331,7 +331,7 @@ impl WizardWindow {
             let images = ArtworkBytes::read(
                 self.bundle.as_deref(),
                 config.welcome_image.as_deref(),
-                &config.slideshow.images,
+                &config.slideshow,
             );
             self.show_ready(hwnd, images);
         }

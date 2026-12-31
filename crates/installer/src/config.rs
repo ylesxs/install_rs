@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use install_rs_bundle::{Bundle, parse_config};
 
+use crate::i18n;
 use crate::ui::theme::ThemeColors;
 
 #[derive(Default)]
@@ -13,8 +15,10 @@ pub(crate) struct SetupConfig {
     pub(crate) colors: ThemeColors,
 }
 
+#[derive(Clone)]
 pub(crate) struct SlideshowConfig {
-    pub(crate) images: Vec<String>,
+    images: Vec<String>,
+    localized: BTreeMap<String, Vec<String>>,
     pub(crate) interval: Duration,
 }
 
@@ -22,9 +26,32 @@ impl Default for SlideshowConfig {
     fn default() -> Self {
         Self {
             images: Vec::new(),
+            localized: BTreeMap::new(),
             interval: Duration::from_secs(3),
         }
     }
+}
+
+impl SlideshowConfig {
+    pub(crate) fn image_lists<'tag>(
+        &self,
+        tags: impl IntoIterator<Item = &'tag str>,
+    ) -> impl Iterator<Item = &[String]> {
+        tags.into_iter()
+            .filter_map(|tag| self.localized.get(tag))
+            .chain([&self.images])
+            .filter(|list| !list.is_empty())
+            .map(Vec::as_slice)
+    }
+}
+
+fn image_paths(value: &str) -> Vec<String> {
+    value
+        .split('|')
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 impl SetupConfig {
@@ -37,13 +64,15 @@ impl SetupConfig {
     pub(crate) fn parse(input: &str) -> Self {
         let mut entries = parse_config(input);
         let mut slideshow = SlideshowConfig::default();
-        if let Some(images) = entries.get("progress_images") {
-            slideshow.images = images
-                .split('|')
-                .map(str::trim)
-                .filter(|path| !path.is_empty())
-                .map(str::to_owned)
-                .collect();
+        for (key, value) in &entries {
+            if key == "progress_images" {
+                slideshow.images = image_paths(value);
+            } else if let Some(tag) = key
+                .strip_prefix("progress_images.")
+                .and_then(i18n::normalize)
+            {
+                slideshow.localized.insert(tag, image_paths(value));
+            }
         }
         if let Some(milliseconds) = entries
             .get("progress_interval_ms")
@@ -92,6 +121,42 @@ mod tests {
             ["图片/图一.png", "Shared Images/two.jpg"]
         );
         assert_eq!(settings.slideshow.interval, Duration::from_millis(725));
+    }
+
+    #[test]
+    fn slideshow_uses_only_matching_lists_before_the_shared_images() {
+        let settings = SetupConfig::parse(
+            "progress_images=shared.png\nprogress_images.zh-CN=中文.png\n\
+             progress_images.EN_us= Slides/First.png | | Slides/Second.jpg\n\
+             progress_images.en=family.png\nprogress_images.fr=||\n\
+             progress_images.auto=unused.png\nprogress_images../en=unused.png",
+        );
+        let slides = &settings.slideshow;
+        let mut lists = slides.image_lists(["en-us", "en"]);
+        assert_eq!(
+            lists.next().unwrap(),
+            ["Slides/First.png", "Slides/Second.jpg"]
+        );
+        assert_eq!(lists.next().unwrap(), ["family.png"]);
+        assert_eq!(lists.next().unwrap(), ["shared.png"]);
+        assert!(lists.next().is_none());
+
+        for tag in ["fr", "de", "auto", "/en"] {
+            let mut lists = slides.image_lists([tag]);
+            assert_eq!(lists.next().unwrap(), ["shared.png"]);
+            assert!(lists.next().is_none());
+        }
+    }
+
+    #[test]
+    fn slideshow_without_shared_images_never_borrows_another_language() {
+        let settings = SetupConfig::parse("progress_images.zh=中文.png");
+        let slides = &settings.slideshow;
+        assert!(slides.image_lists(["en-us", "en"]).next().is_none());
+        assert_eq!(
+            slides.image_lists(["zh-cn", "zh"]).next().unwrap(),
+            ["中文.png"]
+        );
     }
 
     #[test]

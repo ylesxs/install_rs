@@ -607,3 +607,12 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - Windows 11 x64 Build 26300，192 DPI（200%）。VS 开发人员 PowerShell 中格式检查和 Clippy 通过，x64、i686 各通过 60 项常规测试。新增的 Windows 测试锁定应用文件并核对失败后可重试，再锁定安装根目录核对成功及文件清理。原生 CLI 与离线 npm 归档均通过 `scripts/verify-cli.ps1`。
 - x86、x64 临时安装包均从安装目录启动卸载，正常情况下移除整个空目录。外部句柄在重试期间释放时成功移除目录，持续占用时保留空目录。额外用户文件保持原样。四类场景均显示「卸载完成」且清除登记。更新 `scripts/verify-upgrade.ps1` 检查工作目录和空目录清理，使用 `-MoveDirectory -LaunchOnFinish` 验证两种架构的 NSIS 迁移、占用回滚、重试、跨盘更新和完成后启动。
 - Ping 分支已同步打包器和校验文件，CLI SHA-256 为 `5eba7e232f1758bb022293bafc2cabd6ec1a38fbee203128f55ed0a773cf110c`。使用 Dev 1.24.0 46f17 应用副本生成 `artifacts/uninstall-directory-46f17/PingDev-1.24.0-46f17-setup.exe`（172.98 MiB）。三项插件测试和 175 个文件的哈希核对通过，打包后的安装器代码与新模板一致。未改动本机现装客户端或原 `dist`，未签名或发布。Windows 10、机器级 UAC、ARM64 和实际客户端待验收。
+
+## 2026-12-31 · 模块 10 补充 · 按界面语言选择进度轮播图
+
+**已完成本地构建和隔离验证，待用户验收。**
+
+- `package.conf` 新增 `progress_images.<语言标签>`。安装和更新按选中的语言、父标签、对应的内置翻译语言和原有 `progress_images` 顺序查找。标签忽略大小写并兼容下划线。只使用第一组有有效图片的列表，跳过缺图与解码失败的图片。一张图时静态显示，全部不可用时回退到主插画。保留语言选择、卸载翻译快照与切换间隔。同步更新示例配置、README 和 npm 文档。
+- Windows 11 x64 Build 26300，192 DPI（200%），系统显示语言为 zh-CN。VS 开发人员 PowerShell 下格式检查、Clippy 通过，x64 和 i686 各通过 64 项常规测试。原生 CLI 和离线 npm 归档均通过 `scripts/verify-cli.ps1`，核对了 npm 包中的配置示例与仓库一致。
+- 用 CLI 创建临时安装包并逐帧检查。中文 x64 安装、更新与自动语言依次播放箱子和圆环，英文 en-US x86 以相反顺序播放。en-GB 的资源缺失或损坏时使用英语通用组的单张图。自定义法语 fr-CA 的图片无效时使用通用组，旧配置仍正常展示。使用 `payload_dir=app` 后插画和翻译均未写入应用目录。各包按保存语言卸载，文件、登记及开始菜单入口均已清理。首次自动语言测试的卸载结束检查未通过，复查无残留，独立记录退出码后重测为 0。
+- 已同步 Ping 分支的打包器及校验文件，CLI SHA-256 为 `c9123ed93d2dc3435b0064227b9df84c2126aa1bc6e9a5a2983c26b82deb803e`，插件三项测试通过。Ping 的现有图片配置保持不变。未发布 npm 或客户端版本。Windows 10 和实际品牌素材待验收。

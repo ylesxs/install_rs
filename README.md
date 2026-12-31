@@ -95,7 +95,8 @@ Node.js 项目也可以调用异步的 `pack({ resources, config, output, arch }
 | `language` | 界面语言。默认 `auto`，也可用 `zh-CN`、`en-US` 或内嵌的其他语言 |
 | `welcome_image` | 安装向导主插画，路径相对于资源目录。可使用 PNG 或 JPEG，缺省时显示内置插画 |
 | `loading_image` | 安装向导初始化期间显示的插画，填写相对于资源目录的 PNG 或 JPEG 路径 |
-| `progress_images` | 相对于资源目录的轮播图片路径，用 `\|` 分隔 |
+| `progress_images` | 通用轮播图片路径，相对于资源目录，用 `\|` 分隔 |
+| `progress_images.<语言标签>` | 指定界面语言的轮播图，例如 `progress_images.zh-CN` 和 `progress_images.en` |
 | `progress_interval_ms` | 两张进度图片的切换间隔，默认 3000 毫秒 |
 
 有 `app_name` 时，安装 EXE 的 `ProductName` 取该值，`FileDescription` 在其后加 ` Setup`，`OriginalFilename` 在其后加 `-<版本>-windows-x86.exe` 或 `-<版本>-windows-x64.exe`。
@@ -180,14 +181,22 @@ language=en-US
 
 设置 `loading_image=images/loading.png` 可指定安装向导初始化期间的插画。图片从资源目录读取并随安装 EXE 内嵌。省略此项、图片缺失或无法读取时使用内置加载环。欢迎页和轮播资源准备好后会自动进入安装首页。[内置加载图](assets/loading.png)
 
-在 `package.conf` 中填写图片列表和切换间隔。列表用 `|` 分隔，可混用 PNG 和 JPEG，路径从资源目录解析。
+安装和更新的进度页共用轮播图配置。一个安装包可以包含多种语言的图片，`language=auto` 时跟随 Windows 显示语言，也可用 `language` 指定界面语言。列表用 `|` 分隔，可混用 PNG 和 JPEG，路径从资源目录解析。
 
 ```ini
+language=auto
 progress_images=slides/01.png|slides/02.jpg
+progress_images.zh-CN=slides/zh/01.png|slides/zh/02.jpg
+progress_images.en=slides/en/01.png|slides/en/02.jpg
+progress_images.en-US=slides/us/01.png|slides/us/02.jpg
 progress_interval_ms=3000
 ```
 
-间隔单位为毫秒，默认 3000。进度页按列表顺序循环，保留图片的原始比例，切换时淡出当前图并淡入下一张。无法读取的图片会跳过，一张有效图片会静态展示。没有有效轮播图片时显示安装向导的主插画。离开安装进度页时停止轮播。
+语言标签忽略大小写，`zh_CN` 和 `zh-CN` 等效。安装器先匹配完整标签，再依次去掉末尾的子标签。例如 `en-GB` 先尝试 `progress_images.en-GB`，再尝试 `progress_images.en`。如果界面使用内置英文翻译，还会尝试 `progress_images.en-US`。未命中时回退至通用的 `progress_images`。原有配置只填通用列表即可。
+
+每组跳过缺失或损坏的图片，整组不可用才尝试下一组。只播放第一组有效图片，不混合不同语言的列表。使用 `payload_dir=app` 时，可将 `slides` 与 `app` 放在同一级，让图片仅随安装包分发。
+
+间隔单位为毫秒，默认 3000。进度页按列表顺序循环，保留图片的原始比例，切换时淡出当前图并淡入下一张。一张有效图片会静态展示。没有有效轮播图片时显示安装向导的主插画。离开安装进度页时停止轮播。
 
 ## 仓库结构
 

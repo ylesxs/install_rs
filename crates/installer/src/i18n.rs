@@ -26,6 +26,8 @@ static CURRENT: OnceLock<Language> = OnceLock::new();
 
 struct Language {
     tag: String,
+    // A regional selection can share a built-in catalog, e.g. en-GB uses en-US.
+    variant: Option<String>,
     messages: BTreeMap<String, Message>,
 }
 
@@ -67,6 +69,7 @@ impl Language {
 
         Self {
             tag: tag.to_owned(),
+            variant: None,
             messages: messages
                 .into_iter()
                 .map(|(key, text)| {
@@ -105,11 +108,18 @@ impl Language {
             (_, false) => &tag,
             _ => return None,
         };
-        Some(Self::from_catalog(
-            preferred,
-            overrides,
-            product_name(bundle),
-        ))
+        let mut language = Self::from_catalog(preferred, overrides, product_name(bundle));
+        language.variant = (tag != preferred).then_some(tag);
+        Some(language)
+    }
+
+    fn resource_tags(&self) -> impl Iterator<Item = &str> {
+        let selected = self.variant.as_deref().unwrap_or(&self.tag);
+        let tags = std::iter::successors(Some(selected), |tag| {
+            tag.rsplit_once('-').map(|(base, _)| base)
+        });
+        let catalog = (!tags.clone().any(|tag| tag == self.tag)).then_some(self.tag.as_str());
+        tags.chain(catalog)
     }
 
     fn from_snapshot(snapshot: &str) -> Self {
@@ -150,7 +160,7 @@ fn read_locale(directory: Option<&Path>, tag: &str, bundle: Option<&Bundle>) -> 
     fs::read_to_string(directory?.join(name)).ok()
 }
 
-fn normalize(tag: &str) -> Option<String> {
+pub(crate) fn normalize(tag: &str) -> Option<String> {
     let tag = tag.trim().replace('_', "-").to_ascii_lowercase();
     if tag == "auto"
         || tag.len() > 85
@@ -198,6 +208,10 @@ pub(crate) fn init_installed(root: &Path) {
 
 fn current() -> &'static Language {
     CURRENT.get_or_init(Language::default_language)
+}
+
+pub(crate) fn resource_tags() -> impl Iterator<Item = &'static str> {
+    current().resource_tags()
 }
 
 pub(crate) fn tr(key: &'static str) -> &'static str {
@@ -359,6 +373,28 @@ mod tests {
         );
         assert!(normalize("../en-US").is_none());
         assert!(normalize("auto").is_none());
+    }
+
+    #[test]
+    fn resource_languages_follow_the_selected_locale_and_its_catalog() {
+        for (setting, system, expected) in [
+            ("auto", "en-GB", vec!["en-gb", "en", "en-us"]),
+            (
+                "zh-Hans-CN",
+                "en-US",
+                vec!["zh-hans-cn", "zh-hans", "zh", "zh-cn"],
+            ),
+            ("en-US-test", "en-GB", vec!["en-us-test", "en-us", "en"]),
+            ("zh_CN", "en-US", vec!["zh-cn", "zh"]),
+            ("en-US", "zh-CN", vec!["en-us", "en"]),
+            ("de-DE", "zh-CN", vec!["zh-cn", "zh"]),
+            ("auto", "de-DE", vec!["zh-cn", "zh"]),
+        ] {
+            let language = Language::from_directory(None, Some(setting), system, None);
+            assert_eq!(language.resource_tags().collect::<Vec<_>>(), expected);
+        }
+        let custom = Language::from_snapshot("language=fr-CA\nbutton.finish=Terminer");
+        assert_eq!(custom.resource_tags().collect::<Vec<_>>(), ["fr-ca", "fr"]);
     }
 
     #[test]
