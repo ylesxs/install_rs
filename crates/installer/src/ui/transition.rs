@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Controls::{BPBF_COMPATIBLEBITMAP, BeginBufferedPaint, EndBufferedPaint};
 use windows::Win32::UI::WindowsAndMessaging as win;
-use windows::core::{BOOL, Result};
+use windows::core::{BOOL, Error, Result};
 
 const DURATION: Duration = Duration::from_millis(160);
 
@@ -42,27 +42,67 @@ impl Frame {
         bounds: RECT,
         draw: impl FnOnce(HDC) -> Result<()>,
     ) -> Option<Self> {
-        // SAFETY: The client bounds start at (0, 0). Release the borrowed window DC
-        // immediately and keep the compatible bitmap selected only into this memory DC.
+        // SAFETY: Release the borrowed window DC before calling the draw closure.
         let frame = unsafe {
             let window = GetDC(Some(hwnd));
             if window.is_invalid() {
                 return None;
             }
-            let dc = CreateCompatibleDC(Some(window));
-            let bitmap = CreateCompatibleBitmap(window, bounds.right, bounds.bottom);
+            let frame = Self::compatible(window, bounds);
             ReleaseDC(Some(hwnd), window);
+            frame.ok()?
+        };
+        draw(frame.dc).ok()?;
+        Some(frame)
+    }
+
+    pub(super) fn compatible(surface: HDC, bounds: RECT) -> Result<Self> {
+        // SAFETY: Client bounds start at (0, 0). Keep the bitmap selected only
+        // into the private memory DC for the lifetime of this frame.
+        unsafe {
+            let dc = CreateCompatibleDC(Some(surface));
+            let bitmap = CreateCompatibleBitmap(surface, bounds.right, bounds.bottom);
             let frame = Self { dc, bitmap, bounds };
             if dc.is_invalid()
                 || bitmap.is_invalid()
                 || SelectObject(dc, bitmap.into()).is_invalid()
             {
-                return None;
+                return Err(Error::from_thread());
             }
-            frame
-        };
-        draw(frame.dc).ok()?;
-        Some(frame)
+            Ok(frame)
+        }
+    }
+
+    pub(super) fn dc(&self) -> HDC {
+        self.dc
+    }
+
+    pub(super) fn draw(&self, dc: HDC, opacity: u8) -> Result<()> {
+        let (w, h) = (self.bounds.right, self.bounds.bottom);
+        // SAFETY: This private memory DC covers the client area and is distinct from dc.
+        unsafe {
+            if opacity == 255 {
+                return BitBlt(dc, 0, 0, w, h, Some(self.dc), 0, 0, SRCCOPY);
+            }
+            GdiAlphaBlend(
+                dc,
+                0,
+                0,
+                w,
+                h,
+                self.dc,
+                0,
+                0,
+                w,
+                h,
+                BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    SourceConstantAlpha: opacity,
+                    ..Default::default()
+                },
+            )
+            .ok()
+        }
     }
 }
 
@@ -106,35 +146,14 @@ impl Transition {
 
     // If the task finishes mid-transition, the last visible blend becomes the next source.
     pub(super) fn draw(&self, dc: HDC) -> Result<()> {
-        let (w, h) = (self.to.bounds.right, self.to.bounds.bottom);
         // Only one set of labels is visible at a time. The artwork stays in place
         // between the outgoing and incoming controls, including on fast removals.
         let (page, opacity) = match self.phase {
             Phase::Leaving(alpha) => (&self.from, alpha),
             Phase::Entering(alpha) => (&self.to, alpha),
         };
-        // SAFETY: The memory DCs cover the client area, and the destination is distinct.
-        unsafe {
-            BitBlt(dc, 0, 0, w, h, Some(self.backdrop.dc), 0, 0, SRCCOPY)?;
-            GdiAlphaBlend(
-                dc,
-                0,
-                0,
-                w,
-                h,
-                page.dc,
-                0,
-                0,
-                w,
-                h,
-                BLENDFUNCTION {
-                    BlendOp: AC_SRC_OVER as u8,
-                    SourceConstantAlpha: opacity,
-                    ..Default::default()
-                },
-            )
-            .ok()
-        }
+        self.backdrop.draw(dc, 255)?;
+        page.draw(dc, opacity)
     }
 
     pub(super) fn present(&self, dc: HDC) -> bool {

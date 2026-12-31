@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ptr::{NonNull, null, null_mut};
 use std::time::Duration;
 
@@ -18,8 +19,9 @@ use crate::WELCOME_IMAGE;
 use crate::config::{SetupConfig, SlideshowConfig};
 use crate::i18n::{format_text, resource_tags, tr, wide};
 use crate::ui::layout::{Button, Layout};
-use crate::ui::slideshow::{SlideFrame, frame_at};
+use crate::ui::slideshow::{SlideFrame, cover_crop, frame_at};
 use crate::ui::theme::Palette;
+use crate::ui::transition::Frame;
 use crate::ui::wizard::{Outcome, Page};
 
 const LOADING_IMAGE: &[u8] = include_bytes!(concat!(
@@ -63,7 +65,71 @@ fn read_picture(bundle: Option<&Bundle>, name: &str) -> Option<Vec<u8>> {
 struct Artwork {
     image: Option<Picture>,
     slides: Vec<Picture>,
-    fade_attributes: Option<Resource<gdi::GpImageAttributes>>,
+    cache: VecDeque<CachedSlide>,
+}
+
+struct CachedSlide {
+    index: usize,
+    bounds: RECT,
+    background: [u32; 2],
+    frame: Frame,
+}
+
+impl Artwork {
+    fn slide(
+        &mut self,
+        dc: HDC,
+        layout: Layout,
+        background: [u32; 2],
+        index: usize,
+    ) -> Result<&Frame> {
+        let bounds = layout.client;
+        // Keep only the outgoing and incoming slides. Rescale when the window
+        // changes size, and recompose transparent pixels after a theme change.
+        if let Some(pos) = self.cache.iter().position(|slide| {
+            slide.index == index && slide.bounds == bounds && slide.background == background
+        }) {
+            self.cache.swap(0, pos);
+        } else {
+            self.cache.truncate(1);
+            let frame = Frame::compatible(dc, bounds)?;
+            on_canvas(frame.dc(), |canvas| {
+                canvas.background(bounds, 0, bounds.bottom, background)?;
+                self.slides[index].cover(canvas, bounds)?;
+                let height = layout.px(84);
+                let bottom = RECT {
+                    top: bounds.bottom - height,
+                    ..bounds
+                };
+                canvas.background(bottom, 0, height, [0, 0xc0000000])
+            })?;
+            self.cache.push_front(CachedSlide {
+                index,
+                bounds,
+                background,
+                frame,
+            });
+        }
+        Ok(&self.cache[0].frame)
+    }
+
+    fn draw_slides(
+        &mut self,
+        dc: HDC,
+        layout: Layout,
+        background: [u32; 2],
+        frame: SlideFrame,
+    ) -> Result<()> {
+        match frame {
+            SlideFrame::Still(index) => self.slide(dc, layout, background, index)?.draw(dc, 255),
+            SlideFrame::Fade { from, to, blend } => {
+                // Both frames are opaque, including any transparent parts of a PNG.
+                self.slide(dc, layout, background, from)?.draw(dc, 255)?;
+                self.slide(dc, layout, background, to)?
+                    .draw(dc, (blend * 255.0).round() as u8)
+            }
+        }
+    }
 }
 
 pub(crate) struct Painter {
@@ -121,7 +187,7 @@ impl Painter {
     pub(crate) fn set_artwork(&self, bytes: ArtworkBytes) {
         let image = bytes.welcome.and_then(|bytes| Picture::load(&bytes).ok());
         // Keep one language per slideshow. An entire list may fail to decode.
-        let mut slides = bytes
+        let slides = bytes
             .slide_lists
             .into_iter()
             .map(|list| {
@@ -131,24 +197,10 @@ impl Painter {
             })
             .find(|list| !list.is_empty())
             .unwrap_or_default();
-        let fade_attributes = if slides.len() > 1 {
-            // SAFETY: The constructor and disposer manage an owned GDI+ object on this thread.
-            unsafe {
-                Resource::new(gdi::GdipDisposeImageAttributes, |out| {
-                    gdi::GdipCreateImageAttributes(out)
-                })
-            }
-            .ok()
-        } else {
-            None
-        };
-        if fade_attributes.is_none() {
-            slides.truncate(1);
-        }
         self.artwork.replace(Artwork {
             image,
             slides,
-            fade_attributes,
+            cache: VecDeque::new(),
         });
     }
 
@@ -171,29 +223,42 @@ impl Painter {
         frame: Option<SlideFrame>,
         palette: &Palette,
     ) -> Result<()> {
-        with_canvas(dc, layout.client, |canvas| {
-            self.draw_backdrop(canvas, layout, frame, palette)
-        })
+        self.with_backdrop(dc, layout, frame, palette, |_, _| Ok(()))
     }
 
-    fn draw_backdrop(
+    fn with_backdrop(
         &self,
-        canvas: &Canvas,
+        dc: HDC,
         layout: Layout,
         frame: Option<SlideFrame>,
         palette: &Palette,
+        draw: impl FnOnce(&Canvas, bool) -> Result<()>,
     ) -> Result<()> {
-        let artwork = self.artwork.borrow();
-        canvas.background(layout.client, 0, layout.client.bottom, palette.background)?;
-        if let (Page::Progress(_), Some(frame)) = (layout.wizard.page, frame) {
-            let area = layout.slideshow_area();
-            if Self::draw_slide(&artwork, canvas, area, frame).is_ok() {
-                return Ok(());
-            }
-            canvas.background(area, area.top, layout.client.bottom, palette.background)?;
-        }
-        let image = artwork.image.as_ref().unwrap_or(&self.default_image);
-        image.draw(canvas, layout.content().image, null())
+        with_buffer(dc, layout.client, |surface| {
+            let mut artwork = self.artwork.borrow_mut();
+            let showing_slide =
+                if let (Page::Progress(_), Some(frame)) = (layout.wizard.page, frame) {
+                    artwork
+                        .draw_slides(surface, layout, palette.background, frame)
+                        .is_ok()
+                } else {
+                    artwork.cache.clear();
+                    false
+                };
+            on_canvas(surface, |canvas| {
+                if !showing_slide {
+                    canvas.background(
+                        layout.client,
+                        0,
+                        layout.client.bottom,
+                        palette.background,
+                    )?;
+                    let image = artwork.image.as_ref().unwrap_or(&self.default_image);
+                    image.draw(canvas, layout.content().image)?;
+                }
+                draw(canvas, showing_slide)
+            })
+        })
     }
 
     pub(crate) fn page(
@@ -205,16 +270,18 @@ impl Painter {
         palette: &Palette,
     ) -> Result<()> {
         let page = layout.wizard.page;
-        let copy = layout.wizard.text();
-        let failed = page == Page::Result(Outcome::Failure);
-        let content = layout.content();
-        let format = if content.centered {
-            &self.format
-        } else {
-            &self.left_format
-        };
-        with_canvas(dc, layout.client, |canvas| {
-            self.draw_backdrop(canvas, layout, frame, palette)?;
+        self.with_backdrop(dc, layout, frame, palette, |canvas, showing_slide| {
+            if showing_slide && let Page::Progress(progress) = page {
+                return self.progress(canvas, layout, progress.percent, palette, 0xffffffff);
+            }
+            let copy = layout.wizard.text();
+            let failed = page == Page::Result(Outcome::Failure);
+            let content = layout.content();
+            let format = if content.centered {
+                &self.format
+            } else {
+                &self.left_format
+            };
             let (title_style, title_color) = if page == Page::Loading {
                 ((layout.px(16), gdi::FontStyleRegular), palette.detail_text)
             } else {
@@ -255,25 +322,16 @@ impl Painter {
                 self.directory_field(canvas, layout, palette)?;
             }
             match page {
-                Page::Progress(progress) => {
-                    self.progress(canvas, layout, progress.percent, palette)
-                }
+                Page::Progress(progress) => self.progress(
+                    canvas,
+                    layout,
+                    progress.percent,
+                    palette,
+                    palette.progress_fill,
+                ),
                 _ => Ok(()),
             }
         })
-    }
-
-    fn draw_slide(artwork: &Artwork, canvas: &Canvas, area: RECT, frame: SlideFrame) -> Result<()> {
-        match frame {
-            SlideFrame::Still(index) => artwork.slides[index].draw(canvas, area, null()),
-            SlideFrame::Fade { from, to, blend } => {
-                let Some(attributes) = &artwork.fade_attributes else {
-                    return artwork.slides[from].draw(canvas, area, null());
-                };
-                artwork.slides[from].draw_faded(canvas, area, attributes, 1.0 - blend)?;
-                artwork.slides[to].draw_faded(canvas, area, attributes, blend)
-            }
-        }
     }
 
     fn directory_field(&self, canvas: &Canvas, layout: Layout, palette: &Palette) -> Result<()> {
@@ -313,6 +371,7 @@ impl Painter {
         layout: Layout,
         percent: u8,
         palette: &Palette,
+        label_color: u32,
     ) -> Result<()> {
         let track = layout.progress_track();
         let radius = (track.bottom - track.top) / 2;
@@ -331,7 +390,7 @@ impl Painter {
             PCWSTR(percent_text.as_ptr()),
             layout.progress_label(),
             (layout.px(14), gdi::FontStyleBold),
-            palette.progress_fill,
+            label_color,
             &self.right_format,
         )
     }
@@ -588,12 +647,27 @@ impl Drop for PaintSession {
 struct Canvas(Resource<gdi::GpGraphics>);
 
 fn with_canvas(dc: HDC, area: RECT, draw: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
+    with_buffer(dc, area, |surface| on_canvas(surface, draw))
+}
+
+fn with_buffer(dc: HDC, area: RECT, draw: impl FnOnce(HDC) -> Result<()>) -> Result<()> {
     let mut buffer_dc = HDC::default();
     // SAFETY: The supplied DC and paint area are valid for the current paint callback.
     unsafe {
         let buffer = BeginBufferedPaint(dc, &area, BPBF_COMPATIBLEBITMAP, None, &mut buffer_dc);
         let surface = if buffer == 0 { dc } else { buffer_dc };
-        let result = Resource::new(gdi::GdipDeleteGraphics, |out| {
+        let result = draw(surface);
+        if buffer != 0 {
+            EndBufferedPaint(buffer, result.is_ok())?;
+        }
+        result
+    }
+}
+
+fn on_canvas(surface: HDC, draw: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
+    // SAFETY: The surface remains live until the GDI+ context is dropped.
+    unsafe {
+        Resource::new(gdi::GdipDeleteGraphics, |out| {
             gdi::GdipCreateFromHDC(surface, out)
         })
         .and_then(|graphics| {
@@ -611,11 +685,7 @@ fn with_canvas(dc: HDC, area: RECT, draw: impl FnOnce(&Canvas) -> Result<()>) ->
                 gdi::TextRenderingHintClearTypeGridFit,
             ))?;
             draw(&canvas)
-        });
-        if buffer != 0 {
-            EndBufferedPaint(buffer, result.is_ok())?;
-        }
-        result
+        })
     }
 }
 
@@ -761,12 +831,7 @@ impl Picture {
         })
     }
 
-    fn draw(
-        &self,
-        canvas: &Canvas,
-        area: RECT,
-        attributes: *const gdi::GpImageAttributes,
-    ) -> Result<()> {
+    fn draw(&self, canvas: &Canvas, area: RECT) -> Result<()> {
         let area_width = area.right - area.left;
         let area_height = area.bottom - area.top;
         let scale = (f64::from(area_width) / f64::from(self.width))
@@ -775,7 +840,7 @@ impl Picture {
         let height = (f64::from(self.height) * scale).round().max(1.0) as i32;
         let left = area.left + (area_width - width) / 2;
         let top = area.top + (area_height - height) / 2;
-        // SAFETY: The canvas, image, and any supplied attributes are live during the draw.
+        // SAFETY: The canvas and image are live during the draw.
         unsafe {
             check(gdi::GdipDrawImageRectRectI(
                 canvas.0.ptr(),
@@ -789,38 +854,45 @@ impl Picture {
                 self.width,
                 self.height,
                 gdi::UnitPixel,
-                attributes,
+                null(),
                 0,
                 null_mut(),
             ))
         }
     }
 
-    fn draw_faded(
-        &self,
-        canvas: &Canvas,
-        area: RECT,
-        attributes: &Resource<gdi::GpImageAttributes>,
-        opacity: f32,
-    ) -> Result<()> {
-        let matrix = gdi::ColorMatrix {
-            m: [
-                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
-                0.0, 0.0, opacity, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-            ],
-        };
-        // SAFETY: The attributes are used only by the UI thread and GDI+ copies the matrix.
+    fn cover(&self, canvas: &Canvas, area: RECT) -> Result<()> {
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        let [x, y, w, h] = cover_crop((self.width, self.height), (width, height));
+        // SAFETY: All handles are live for the draw. Mirror the edge pixels
+        // so bicubic interpolation never samples a transparent border.
         unsafe {
-            check(gdi::GdipSetImageAttributesColorMatrix(
+            let attributes = Resource::new(gdi::GdipDisposeImageAttributes, |out| {
+                gdi::GdipCreateImageAttributes(out)
+            })?;
+            check(gdi::GdipSetImageAttributesWrapMode(
                 attributes.ptr(),
-                gdi::ColorAdjustTypeBitmap,
-                true,
-                &matrix,
-                null(),
-                gdi::ColorMatrixFlagsDefault,
+                gdi::WrapModeTileFlipXY,
+                0,
+                false,
             ))?;
+            check(gdi::GdipDrawImageRectRect(
+                canvas.0.ptr(),
+                self.image.ptr(),
+                area.left as f32,
+                area.top as f32,
+                width as f32,
+                height as f32,
+                x,
+                y,
+                w,
+                h,
+                gdi::UnitPixel,
+                attributes.ptr(),
+                0,
+                null_mut(),
+            ))
         }
-        self.draw(canvas, area, attributes.ptr())
     }
 }
 
@@ -867,6 +939,81 @@ fn check(status: gdi::Status) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::theme::{Theme, color_ref};
+    use crate::ui::wizard::{Flow, Wizard};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::GetPixel;
+
+    #[test]
+    fn slides_keep_the_body_clear_and_progress_visible_during_crossfades() {
+        let config = SetupConfig::default();
+        let painter = Painter::new(&config, None, Page::Ready).unwrap();
+        painter.set_artwork(ArtworkBytes {
+            welcome: None,
+            slide_lists: vec![vec![LOADING_IMAGE.to_vec(), WELCOME_IMAGE.to_vec()]],
+        });
+        let client = RECT {
+            right: 600,
+            bottom: 420,
+            ..RECT::default()
+        };
+        let mut wizard = Wizard::new(Flow::Install);
+        wizard.primary();
+        wizard.update_progress(1, 50);
+        let detail = HSTRING::from("This text must stay hidden");
+        for (upgrading, theme, slide) in [
+            (false, Theme::Light, SlideFrame::Still(0)),
+            (
+                true,
+                Theme::Dark,
+                SlideFrame::Fade {
+                    from: 0,
+                    to: 1,
+                    blend: 0.5,
+                },
+            ),
+        ] {
+            wizard.upgrading = upgrading;
+            let layout = Layout {
+                client,
+                dpi: 96,
+                wizard,
+                directory_focused: false,
+            };
+            let palette = config.colors.palette(theme);
+            let background = Frame::render(HWND::default(), client, |dc| {
+                painter.backdrop(dc, layout, Some(slide), palette)
+            })
+            .unwrap();
+            let page = Frame::render(HWND::default(), client, |dc| {
+                painter.page(dc, layout, Some(&detail), Some(slide), palette)
+            })
+            .unwrap();
+            // SAFETY: Only sample the two in-memory bitmaps within their client bounds.
+            unsafe {
+                for y in (0..layout.progress_label().top).step_by(7) {
+                    for x in (0..client.right).step_by(7) {
+                        assert_eq!(GetPixel(page.dc(), x, y), GetPixel(background.dc(), x, y));
+                    }
+                }
+                let label = layout.progress_label();
+                assert!((label.top..label.bottom).any(|y| {
+                    (label.left..label.right)
+                        .any(|x| GetPixel(page.dc(), x, y) != GetPixel(background.dc(), x, y))
+                }));
+                let track = layout.progress_track();
+                let y = (track.top + track.bottom) / 2;
+                assert_eq!(
+                    GetPixel(page.dc(), 150, y),
+                    color_ref(palette.progress_fill)
+                );
+                assert_eq!(
+                    GetPixel(page.dc(), 450, y),
+                    color_ref(palette.progress_track)
+                );
+            }
+        }
+    }
 
     #[test]
     fn slideshow_skips_broken_lists_without_mixing_valid_languages() {

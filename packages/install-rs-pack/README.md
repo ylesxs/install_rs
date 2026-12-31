@@ -21,7 +21,9 @@ progress_images.zh-CN=slides/zh/01.png|slides/zh/02.png
 progress_images.en=slides/en/01.png|slides/en/02.png
 ```
 
-The installer tries the full locale, its parent tags, the built-in translation locale when applicable, and finally the shared list. It skips missing or unreadable images and uses the first list with a valid image. A single image stays visible. If all lists fail, the welcome illustration is shown.
+Each slide fills the installer window. Only the progress bar and percentage appear over it. Use 1200 × 840 images (10:7) and keep important content out of the bottom 120 pixels. Other aspect ratios are center-cropped to fill the window. Drag the top edge to move the window or press `Alt+F4` to request cancellation.
+
+The installer tries the full locale, its parent tags, the built-in translation locale when applicable, and finally the shared list. It skips missing or unreadable images and uses the first list with a valid image. A single image stays visible. Multiple images crossfade in order every `progress_interval_ms` milliseconds (default 3000). If all lists fail, the standard progress page with the welcome illustration is shown.
 
 ## Node.js API
 

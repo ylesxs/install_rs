@@ -427,7 +427,7 @@ impl WizardWindow {
     fn page_frame(&self, hwnd: HWND, layout: Layout) -> Option<Frame> {
         Frame::render(hwnd, layout.client, |dc| {
             self.paint(dc, layout)?;
-            // The caption stays live. Draw the body controls together with the page
+            // The caption is managed separately. Draw the body controls together with the page
             // until the real controls can be shown at their final positions.
             for kind in Button::TAB_ORDER {
                 if matches!(kind, Button::Minimize | Button::CaptionClose) {
@@ -555,10 +555,16 @@ impl WizardWindow {
         };
         let wizard = self.wizard.get();
         let fading = self.transition.borrow().is_some();
+        let slideshow = self.slide_frame.get().is_some();
         // SAFETY: These are the live child controls in this window's UI thread.
         unsafe {
             for (kind, control) in buttons.all() {
-                if (!fading || matches!(kind, Button::Minimize | Button::CaptionClose))
+                // Keep existing caption buttons live, but never restore them over
+                // the outgoing slide while the result page is still fading in.
+                let live_caption = matches!(kind, Button::Minimize | Button::CaptionClose)
+                    && win::IsWindowVisible(control).as_bool();
+                if !slideshow
+                    && (!fading || live_caption)
                     && let Some(label) = kind.control_label(wizard)
                 {
                     let _ = win::SetWindowTextW(control, &label);
@@ -770,11 +776,9 @@ impl WizardWindow {
             return;
         };
         let frame = self.painter.slide_frame(start.elapsed());
-        if self.slide_frame.replace(frame) != frame
-            && let Some(layout) = self.layout(hwnd)
-        {
-            // SAFETY: Repaint the image area of the live wizard on its UI thread.
-            let _ = unsafe { InvalidateRect(Some(hwnd), Some(&layout.slideshow_area()), false) };
+        if self.slide_frame.replace(frame) != frame {
+            // SAFETY: Slides cover the entire client area of the live wizard.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
         }
     }
 
@@ -996,8 +1000,13 @@ unsafe extern "system" fn window_proc(
                 if ScreenToClient(hwnd, &mut point).as_bool()
                     && let Some(layout) = state.layout(hwnd)
                 {
+                    let drag_right = if state.slide_frame.get().is_some() {
+                        layout.client.right
+                    } else {
+                        layout.button(Button::Minimize).left
+                    };
                     if (0..layout.px(TITLE_BAR_HEIGHT)).contains(&point.y)
-                        && (0..layout.button(Button::Minimize).left).contains(&point.x)
+                        && (0..drag_right).contains(&point.x)
                     {
                         return LRESULT(win::HTCAPTION as isize);
                     }

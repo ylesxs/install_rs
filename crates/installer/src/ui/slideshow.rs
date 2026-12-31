@@ -2,6 +2,21 @@ use std::time::Duration;
 
 const FADE_DURATION: Duration = Duration::from_millis(400);
 
+/// Source rectangle in image pixels. Crop before scaling so even panoramic
+/// images need only a window-sized drawing surface.
+pub(super) fn cover_crop(image: (i32, i32), client: (i32, i32)) -> [f32; 4] {
+    let (width, height) = (f64::from(image.0), f64::from(image.1));
+    let (w, h) = (f64::from(client.0), f64::from(client.1));
+    let scale = (width / w).min(height / h);
+    let (crop_w, crop_h) = (w * scale, h * scale);
+    [
+        ((width - crop_w) / 2.0) as f32,
+        ((height - crop_h) / 2.0) as f32,
+        crop_w as f32,
+        crop_h as f32,
+    ]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SlideFrame {
     Still(usize),
@@ -35,6 +50,16 @@ pub(crate) fn frame_at(count: usize, interval: Duration, elapsed: Duration) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_centers_wide_and_tall_images_at_each_window_scale() {
+        for size in [(600, 420), (750, 525), (900, 630), (1200, 840)] {
+            assert_eq!(cover_crop((1200, 840), size), [0.0, 0.0, 1200.0, 840.0]);
+            assert_eq!(cover_crop((1600, 840), size), [200.0, 0.0, 1200.0, 840.0]);
+            assert_eq!(cover_crop((600, 900), size), [0.0, 240.0, 600.0, 420.0]);
+            assert_eq!(cover_crop((301, 210), size), [0.5, 0.0, 300.0, 210.0]);
+        }
+    }
 
     #[test]
     fn fade_happens_before_the_configured_change_time_and_also_wraps() {
