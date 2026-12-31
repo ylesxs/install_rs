@@ -692,6 +692,9 @@ pub(crate) fn unique_id() -> IntegrationResult<String> {
 mod tests {
     use super::*;
     use install_rs_bundle::{Entry, Index, RECEIPT, Settings};
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
 
     use crate::installation::maintenance::uninstall;
 
@@ -725,9 +728,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn windows_integration_creates_selected_links_and_uninstalls_only_owned_items() {
-        let scratch = Scratch::new();
+    fn installed_package(scratch: &Scratch) -> Package {
         let index = Index {
             config: "product_name=测试应用\napp_exe=app.exe".to_owned(),
             entries: vec![
@@ -756,17 +757,62 @@ mod tests {
         fs::write(package.executable(), b"launcher").unwrap();
         fs::write(package.root.join("app.exe"), b"application").unwrap();
         fs::write(package.root.join("资源/说明.txt"), b"documentation").unwrap();
-        let record = package.root.join(RECEIPT);
-        let record_bytes = package.receipt.encode().unwrap();
-        fs::write(&record, &record_bytes).unwrap();
+        fs::write(
+            package.root.join(RECEIPT),
+            package.receipt.encode().unwrap(),
+        )
+        .unwrap();
         assert_eq!(Package::read(&package.root).unwrap().id, package.id);
-        let extra = package.root.join("用户文件.txt");
-        fs::write(&extra, b"keep").unwrap();
-
         package
             .register_at("Software", reg::REG_OPTION_VOLATILE)
             .unwrap();
+        package
+    }
+
+    #[test]
+    fn uninstall_requires_payload_removal_but_allows_a_busy_empty_root() {
+        let scratch = Scratch::new();
+        let package = installed_package(&scratch);
         let _registration = TestRegistration(&package);
+        let helper = scratch.0.join("uninstaller.exe");
+        fs::write(&helper, b"launcher").unwrap();
+        let file = package.root.join("app.exe");
+        let held_file = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        let error = uninstall(&package, "Software", &helper, |_| {}).unwrap_err();
+        assert!(error.contains("app.exe"), "{error}");
+        assert!(package.registration("Software").is_ok());
+        assert!(package.executable().is_file());
+        drop(held_file);
+
+        // An open directory handle without FILE_SHARE_DELETE blocks only the last step.
+        let held_root = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(&package.root)
+            .unwrap();
+        let mut progress = 0;
+        uninstall(&package, "Software", &helper, |value| progress = value).unwrap();
+        assert_eq!(progress, 100);
+        assert!(package.registration("Software").is_err());
+        assert_eq!(fs::read_dir(&package.root).unwrap().count(), 0);
+        drop(held_root);
+        fs::remove_dir(&package.root).unwrap();
+    }
+
+    #[test]
+    fn windows_integration_creates_selected_links_and_uninstalls_only_owned_items() {
+        let scratch = Scratch::new();
+        let package = installed_package(&scratch);
+        let _registration = TestRegistration(&package);
+        let record = package.root.join(RECEIPT);
+        let record_bytes = fs::read(&record).unwrap();
+        let extra = package.root.join("用户文件.txt");
+        fs::write(&extra, b"keep").unwrap();
         let key = package.registration("Software").unwrap();
         let command = key.get(w!("UninstallString")).unwrap().unwrap();
         assert_eq!(

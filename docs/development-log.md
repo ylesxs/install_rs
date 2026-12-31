@@ -598,3 +598,12 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\target\distribution\InstallRs-0.1.
 - Windows 11 x64 Build 26300，192 DPI（200%）。VS 开发人员 PowerShell 下格式检查、Clippy 通过，x64 和 i686 各通过 59 项常规测试。原生 CLI 和离线 npm 归档均通过 `scripts/verify-cli.ps1`。中文 x64 和英文 x86 临时安装包分别采集 20 帧及 18 帧，确认进度页无副说明，插图稳定，50% 进度条和百分比可见。卸载退出码为 0，测试目录和登记均已清理。
 - 英文更新完成页首次验证时「创建快捷方式」的键盘操作检查超时。恢复测试脚本提前清理的临时登记后用对应卸载器清理，另用全新随机登记复测，安装、识别、更新、两个复选框的键盘操作和卸载均通过。
 - Ping 的 `codex/install-rs-upgrade` 工作区已同步打包器及校验文件，CLI SHA-256 为 `68a1080bca373844ae0ba2f43fd48754c40a41d322ff0771d1d3f14c1c5661cd`。复用 Dev 0d9d2 应用副本生成 `artifacts/uninstall-title-0d9d2/PingDev-1.23.0-0d9d2-setup.exe`（172.98 MiB）。插件三项测试和 175 个文件的哈希核对通过。未改动现装客户端，未签名或发布。Windows 10 和真实客户端体验待验收。
+
+## 2026-12-31 · 模块 22 · 修复卸载完成后误报目录占用
+
+**已复现并修复，完成隔离验证，待用户验收。**
+
+- 用旧版 CLI 创建临时应用，从其安装目录启动 `Uinstall.exe`。卸载助手继承了安装目录，删除文件、收据和登记后移除空目录失败，界面报 Windows 错误 32。改为由临时目录启动助手及后续清理进程。最终移除根目录时若遇共享冲突，每 50 毫秒重试一次，约 250 毫秒后仍占用则保留目录，进度到达 100%。程序文件、收据或卸载登记清理失败仍会报错。
+- Windows 11 x64 Build 26300，192 DPI（200%）。VS 开发人员 PowerShell 中格式检查和 Clippy 通过，x64、i686 各通过 60 项常规测试。新增的 Windows 测试锁定应用文件并核对失败后可重试，再锁定安装根目录核对成功及文件清理。原生 CLI 与离线 npm 归档均通过 `scripts/verify-cli.ps1`。
+- x86、x64 临时安装包均从安装目录启动卸载，正常情况下移除整个空目录。外部句柄在重试期间释放时成功移除目录，持续占用时保留空目录。额外用户文件保持原样。四类场景均显示「卸载完成」且清除登记。更新 `scripts/verify-upgrade.ps1` 检查工作目录和空目录清理，使用 `-MoveDirectory -LaunchOnFinish` 验证两种架构的 NSIS 迁移、占用回滚、重试、跨盘更新和完成后启动。
+- Ping 分支已同步打包器和校验文件，CLI SHA-256 为 `5eba7e232f1758bb022293bafc2cabd6ec1a38fbee203128f55ed0a773cf110c`。使用 Dev 1.24.0 46f17 应用副本生成 `artifacts/uninstall-directory-46f17/PingDev-1.24.0-46f17-setup.exe`（172.98 MiB）。三项插件测试和 175 个文件的哈希核对通过，打包后的安装器代码与新模板一致。未改动本机现装客户端或原 `dist`，未签名或发布。Windows 10、机器级 UAC、ARM64 和实际客户端待验收。

@@ -12,6 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use install_rs_bundle::{Bundle, RECEIPT, UNINSTALLER_EXE};
+use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, CoCreateInstance, IDispatch, IServiceProvider,
@@ -164,7 +165,10 @@ fn open_uninstaller(image: &Path) -> IntegrationResult {
         unique_id()?
     ));
     copy_new(image, &helper).map_err(|error| i18n::error("uninstall.prepare", error))?;
+    // Starting Uinstall.exe from its folder must not leave the worker or its
+    // cleanup process holding that folder as their current directory.
     let started = Command::new(&helper)
+        .current_dir(&temp)
         .arg(WORKER_ARGUMENT)
         .arg(&package.root)
         .arg(&package.id)
@@ -328,7 +332,7 @@ pub(crate) fn uninstall(
     }
     drop(lock);
     remove_owned_file(&package.root.join(PACKAGE_ID))?;
-    remove_empty(&package.root)?;
+    remove_install_root(&package.root)?;
     report(100);
     Ok(())
 }
@@ -340,7 +344,7 @@ fn remove_payload(package: &Package) -> IntegrationResult {
         };
         if entry.directory {
             if is_owned_directory(&path)? {
-                remove_empty(&path)?;
+                remove_empty(&path).map_err(|error| directory_error(&path, error))?;
             }
         } else {
             remove_owned_file(&path)?;
@@ -412,9 +416,8 @@ fn remove_owned_file(path: &Path) -> IntegrationResult {
     }
 }
 
-fn remove_empty(path: &Path) -> IntegrationResult {
+fn remove_empty(path: &Path) -> io::Result<()> {
     match fs::remove_dir(path) {
-        Ok(()) => Ok(()),
         Err(error)
             if matches!(
                 error.kind(),
@@ -423,10 +426,31 @@ fn remove_empty(path: &Path) -> IntegrationResult {
         {
             Ok(())
         }
-        Err(error) => Err(format_text(
-            "uninstall.remove_directory",
-            &[("path", &path.display()), ("error", &error)],
-        )),
+        result => result,
+    }
+}
+
+fn directory_error(path: &Path, error: io::Error) -> String {
+    format_text(
+        "uninstall.remove_directory",
+        &[("path", &path.display()), ("error", &error)],
+    )
+}
+
+fn remove_install_root(root: &Path) -> IntegrationResult {
+    // Files and registration are already gone. Give short-lived directory
+    // handles time to close, but a folder held open by another process can stay.
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        match remove_empty(root) {
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) => {
+                if Instant::now() >= deadline {
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            result => return result.map_err(|error| directory_error(root, error)),
+        }
     }
 }
 

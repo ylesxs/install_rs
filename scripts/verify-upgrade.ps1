@@ -499,14 +499,16 @@ foreach ($arch in 'x86','x64') {
                 }
                 $fresh = $new
             }
-            $launcher = Start-Process -FilePath "$fresh\Uinstall.exe" -PassThru
+            # Reproduce launching the uninstaller from inside the folder it removes.
+            $launcher = Start-Process -FilePath "$fresh\Uinstall.exe" -WorkingDirectory $fresh -PassThru
             if (-not $launcher.WaitForExit(10000) -or $launcher.ExitCode) { throw 'Fresh uninstall failed.' }
             $wizard = Get-Process -Name "InstallRs-Uninstall-$($entry.InstallRsId)-*"
             $window = Wait-UpgradeButton $wizard 'Uninstall'
             [UpgradeUI]::Activate($window)
             $null = Complete-UpgradeWizard $wizard
-            if ((Test-Path -LiteralPath $menu) -or (Test-Path -LiteralPath $key)) { throw 'Fresh cleanup failed.' }
-            Write-Output 'PASS fresh install, Start menu and uninstall'
+            if ((Test-Path -LiteralPath $menu) -or (Test-Path -LiteralPath $key) -or
+                (Test-Path -LiteralPath $fresh)) { throw 'Fresh cleanup failed.' }
+            Write-Output 'PASS fresh install, Start menu and uninstall from the installation folder'
         }
     } finally {
         if ($held) { $held.Dispose() }
