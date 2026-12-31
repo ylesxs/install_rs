@@ -34,7 +34,7 @@ use crate::installation::integration::{IntegrationResult, Package};
 use crate::installation::maintenance::{Removal, RemovalTask, open_application, uninstall_title};
 use crate::installation::upgrade::Previous;
 use crate::ui::layout::{Button, Layout, TITLE_BAR_HEIGHT, WIDTH, scale, window_height};
-use crate::ui::paint::{ArtworkBytes, Painter};
+use crate::ui::paint::{ArtworkBytes, CaptionBackdrop, Painter};
 use crate::ui::slideshow::SlideFrame;
 use crate::ui::theme::{Palette, Theme, ThemeColors, ThemeWatch, WM_APP_THEME_CHANGED, color_ref};
 use crate::ui::transition::{self, Frame, Transition};
@@ -438,8 +438,14 @@ impl WizardWindow {
                     rcItem: layout.button(kind),
                     ..Default::default()
                 };
-                self.painter
-                    .button(&item, layout, kind, false, self.palette())?;
+                self.painter.button(
+                    &item,
+                    layout,
+                    kind,
+                    false,
+                    self.palette(),
+                    CaptionBackdrop::Theme,
+                )?;
             }
             if layout.wizard.shows_directory()
                 && let Some(edit) = self.directory.get()
@@ -508,8 +514,7 @@ impl WizardWindow {
             .as_mut()
             .is_some_and(Transition::advance);
         if active {
-            // SAFETY: WM_PAINT will present one fully composited frame on this window.
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            invalidate_frame(hwnd);
         } else if self.transition.borrow().is_some() {
             // Put the opaque target behind the controls before restoring their HWNDs.
             // SAFETY: advance released its mutable borrow before this synchronous paint.
@@ -555,16 +560,10 @@ impl WizardWindow {
         };
         let wizard = self.wizard.get();
         let fading = self.transition.borrow().is_some();
-        let slideshow = self.slide_frame.get().is_some();
         // SAFETY: These are the live child controls in this window's UI thread.
         unsafe {
             for (kind, control) in buttons.all() {
-                // Keep existing caption buttons live, but never restore them over
-                // the outgoing slide while the result page is still fading in.
-                let live_caption = matches!(kind, Button::Minimize | Button::CaptionClose)
-                    && win::IsWindowVisible(control).as_bool();
-                if !slideshow
-                    && (!fading || live_caption)
+                if (!fading || matches!(kind, Button::Minimize | Button::CaptionClose))
                     && let Some(label) = kind.control_label(wizard)
                 {
                     let _ = win::SetWindowTextW(control, &label);
@@ -777,8 +776,7 @@ impl WizardWindow {
         };
         let frame = self.painter.slide_frame(start.elapsed());
         if self.slide_frame.replace(frame) != frame {
-            // SAFETY: Slides cover the entire client area of the live wizard.
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            invalidate_frame(hwnd);
         }
     }
 
@@ -968,6 +966,11 @@ fn create_button(parent: HWND, instance: HINSTANCE, button: Button) -> Result<HW
     }
 }
 
+fn invalidate_frame(hwnd: HWND) {
+    // SAFETY: The caption controls are children of this UI thread's live wizard.
+    let _ = unsafe { RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN) };
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -1000,13 +1003,8 @@ unsafe extern "system" fn window_proc(
                 if ScreenToClient(hwnd, &mut point).as_bool()
                     && let Some(layout) = state.layout(hwnd)
                 {
-                    let drag_right = if state.slide_frame.get().is_some() {
-                        layout.client.right
-                    } else {
-                        layout.button(Button::Minimize).left
-                    };
                     if (0..layout.px(TITLE_BAR_HEIGHT)).contains(&point.y)
-                        && (0..drag_right).contains(&point.x)
+                        && (0..layout.button(Button::Minimize).left).contains(&point.x)
                     {
                         return LRESULT(win::HTCAPTION as isize);
                     }
@@ -1077,9 +1075,24 @@ unsafe extern "system" fn window_proc(
                     && let Some(layout) = state.layout(hwnd)
                 {
                     let hovered = win::GetWindowLongPtrW(item.hwndItem, win::GWLP_USERDATA) != 0;
-                    let _ = state
-                        .painter
-                        .button(item, layout, button, hovered, state.palette());
+                    let transition = state.transition.borrow();
+                    let backdrop = if !matches!(button, Button::Minimize | Button::CaptionClose) {
+                        CaptionBackdrop::Theme
+                    } else if let Some(fade) = transition.as_ref() {
+                        CaptionBackdrop::Transition(fade)
+                    } else if let Some(frame) = state.slide_frame.get() {
+                        CaptionBackdrop::Slide(frame)
+                    } else {
+                        CaptionBackdrop::Theme
+                    };
+                    let _ = state.painter.button(
+                        item,
+                        layout,
+                        button,
+                        hovered,
+                        state.palette(),
+                        backdrop,
+                    );
                     return LRESULT(1);
                 }
             }

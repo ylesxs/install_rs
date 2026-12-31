@@ -21,7 +21,7 @@ use crate::i18n::{format_text, resource_tags, tr, wide};
 use crate::ui::layout::{Button, Layout};
 use crate::ui::slideshow::{SlideFrame, cover_crop, frame_at};
 use crate::ui::theme::Palette;
-use crate::ui::transition::Frame;
+use crate::ui::transition::{Frame, Transition};
 use crate::ui::wizard::{Outcome, Page};
 
 const LOADING_IMAGE: &[u8] = include_bytes!(concat!(
@@ -119,17 +119,30 @@ impl Artwork {
         layout: Layout,
         background: [u32; 2],
         frame: SlideFrame,
+        source: RECT,
     ) -> Result<()> {
         match frame {
-            SlideFrame::Still(index) => self.slide(dc, layout, background, index)?.draw(dc, 255),
+            SlideFrame::Still(index) => self
+                .slide(dc, layout, background, index)?
+                .draw(dc, source, 255),
             SlideFrame::Fade { from, to, blend } => {
                 // Both frames are opaque, including any transparent parts of a PNG.
-                self.slide(dc, layout, background, from)?.draw(dc, 255)?;
-                self.slide(dc, layout, background, to)?
-                    .draw(dc, (blend * 255.0).round() as u8)
+                self.slide(dc, layout, background, from)?
+                    .draw(dc, source, 255)?;
+                self.slide(dc, layout, background, to)?.draw(
+                    dc,
+                    source,
+                    (blend * 255.0).round() as u8,
+                )
             }
         }
     }
+}
+
+pub(super) enum CaptionBackdrop<'a> {
+    Theme,
+    Slide(SlideFrame),
+    Transition(&'a Transition),
 }
 
 pub(crate) struct Painter {
@@ -239,7 +252,7 @@ impl Painter {
             let showing_slide =
                 if let (Page::Progress(_), Some(frame)) = (layout.wizard.page, frame) {
                     artwork
-                        .draw_slides(surface, layout, palette.background, frame)
+                        .draw_slides(surface, layout, palette.background, frame, layout.client)
                         .is_ok()
                 } else {
                     artwork.cache.clear();
@@ -395,26 +408,25 @@ impl Painter {
         )
     }
 
-    pub(crate) fn button(
+    pub(super) fn button(
         &self,
         item: &DRAWITEMSTRUCT,
         layout: Layout,
         button: Button,
         hovered: bool,
         palette: &Palette,
+        backdrop: CaptionBackdrop<'_>,
     ) -> Result<()> {
         let Some(label) = button.label(layout.wizard) else {
             return Ok(());
         };
         let area = item.rcItem;
         let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
-        with_canvas(item.hDC, area, |canvas| {
-            canvas.background(
-                area,
-                layout.button(button).top,
-                layout.client.bottom,
-                palette.background,
-            )?;
+        let source = layout.button(button);
+        let draw = |canvas: &Canvas, painted: bool| {
+            if !painted {
+                canvas.background(area, source.top, layout.client.bottom, palette.background)?;
+            }
             match button {
                 Button::Primary | Button::Secondary | Button::Browse => {
                     let (fill, text) = if Button::preferred(layout.wizard) == Some(button) {
@@ -442,6 +454,7 @@ impl Painter {
                 ),
                 Button::Minimize | Button::CaptionClose => {
                     let active = hovered || pressed;
+                    let on_slide = painted && matches!(backdrop, CaptionBackdrop::Slide(_));
                     if active {
                         let color = match button {
                             Button::Minimize => palette.minimize_active,
@@ -449,27 +462,43 @@ impl Painter {
                         };
                         canvas.rounded_rect(area, layout.px(7), color)?;
                     }
+                    let icon = if active && button == Button::CaptionClose {
+                        palette.close_active_icon
+                    } else if on_slide && !active {
+                        0xffffffff
+                    } else {
+                        palette.caption_icon
+                    };
                     let x = (area.left + area.right) / 2;
                     let y = (area.top + area.bottom) / 2;
                     let radius = layout.px(5);
                     if button == Button::Minimize {
-                        canvas.lines(&[(x - radius, y, x + radius, y)], palette.caption_icon)
+                        canvas.lines(&[(x - radius, y, x + radius, y)], icon)
                     } else {
-                        let color = if active {
-                            palette.close_active_icon
-                        } else {
-                            palette.caption_icon
-                        };
                         canvas.lines(
                             &[
                                 (x - radius, y - radius, x + radius, y + radius),
                                 (x + radius, y - radius, x - radius, y + radius),
                             ],
-                            color,
+                            icon,
                         )
                     }
                 }
             }
+        };
+        with_buffer(item.hDC, area, |surface| {
+            // Caption HWNDs clip the parent. Sample the exact same animation frame
+            // in their own coordinates before painting the glyphs and hover state.
+            let painted = match backdrop {
+                CaptionBackdrop::Theme => false,
+                CaptionBackdrop::Slide(frame) => self
+                    .artwork
+                    .borrow_mut()
+                    .draw_slides(surface, layout, palette.background, frame, source)
+                    .is_ok(),
+                CaptionBackdrop::Transition(fade) => fade.draw_region(surface, source).is_ok(),
+            };
+            on_canvas(surface, |canvas| draw(canvas, painted))
         })?;
 
         if item.itemState.0 & ODS_FOCUS.0 != 0 && item.itemState.0 & ODS_NOFOCUSRECT.0 == 0 {
@@ -645,10 +674,6 @@ impl Drop for PaintSession {
 }
 
 struct Canvas(Resource<gdi::GpGraphics>);
-
-fn with_canvas(dc: HDC, area: RECT, draw: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
-    with_buffer(dc, area, |surface| on_canvas(surface, draw))
-}
 
 fn with_buffer(dc: HDC, area: RECT, draw: impl FnOnce(HDC) -> Result<()>) -> Result<()> {
     let mut buffer_dc = HDC::default();
@@ -989,6 +1014,52 @@ mod tests {
                 painter.page(dc, layout, Some(&detail), Some(slide), palette)
             })
             .unwrap();
+            for button in [Button::Minimize, Button::CaptionClose] {
+                let source = layout.button(button);
+                let area = RECT {
+                    right: source.right - source.left,
+                    bottom: source.bottom - source.top,
+                    ..RECT::default()
+                };
+                let render_caption = |hovered| {
+                    Frame::render(HWND::default(), area, |dc| {
+                        let item = DRAWITEMSTRUCT {
+                            hDC: dc,
+                            rcItem: area,
+                            ..Default::default()
+                        };
+                        painter.button(
+                            &item,
+                            layout,
+                            button,
+                            hovered,
+                            palette,
+                            CaptionBackdrop::Slide(slide),
+                        )
+                    })
+                    .unwrap()
+                };
+                let caption = render_caption(false);
+                let hovered = render_caption(true);
+                let hover_color = if button == Button::Minimize {
+                    palette.minimize_active
+                } else {
+                    palette.close_active
+                };
+                // SAFETY: Sample inside the button, above the glyph, and on the glyph.
+                unsafe {
+                    let (x, y) = (area.right / 2, area.bottom / 2);
+                    assert_eq!(
+                        GetPixel(caption.dc(), x, 4),
+                        GetPixel(page.dc(), source.left + x, source.top + 4)
+                    );
+                    assert_eq!(GetPixel(hovered.dc(), x, 4), color_ref(hover_color));
+                    assert_ne!(
+                        GetPixel(caption.dc(), x, y),
+                        GetPixel(caption.dc(), x, y - 4)
+                    );
+                }
+            }
             // SAFETY: Only sample the two in-memory bitmaps within their client bounds.
             unsafe {
                 for y in (0..layout.progress_label().top).step_by(7) {

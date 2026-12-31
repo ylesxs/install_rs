@@ -77,12 +77,13 @@ impl Frame {
         self.dc
     }
 
-    pub(super) fn draw(&self, dc: HDC, opacity: u8) -> Result<()> {
-        let (w, h) = (self.bounds.right, self.bounds.bottom);
-        // SAFETY: This private memory DC covers the client area and is distinct from dc.
+    pub(super) fn draw(&self, dc: HDC, source: RECT, opacity: u8) -> Result<()> {
+        let (x, y) = (source.left, source.top);
+        let (w, h) = (source.right - x, source.bottom - y);
+        // SAFETY: Copy the client or a caption button's portion of this private bitmap.
         unsafe {
             if opacity == 255 {
-                return BitBlt(dc, 0, 0, w, h, Some(self.dc), 0, 0, SRCCOPY);
+                return BitBlt(dc, 0, 0, w, h, Some(self.dc), x, y, SRCCOPY);
             }
             GdiAlphaBlend(
                 dc,
@@ -91,8 +92,8 @@ impl Frame {
                 w,
                 h,
                 self.dc,
-                0,
-                0,
+                x,
+                y,
                 w,
                 h,
                 BLENDFUNCTION {
@@ -146,14 +147,18 @@ impl Transition {
 
     // If the task finishes mid-transition, the last visible blend becomes the next source.
     pub(super) fn draw(&self, dc: HDC) -> Result<()> {
+        self.draw_region(dc, self.to.bounds)
+    }
+
+    pub(super) fn draw_region(&self, dc: HDC, source: RECT) -> Result<()> {
         // Only one set of labels is visible at a time. The artwork stays in place
         // between the outgoing and incoming controls, including on fast removals.
         let (page, opacity) = match self.phase {
             Phase::Leaving(alpha) => (&self.from, alpha),
             Phase::Entering(alpha) => (&self.to, alpha),
         };
-        self.backdrop.draw(dc, 255)?;
-        page.draw(dc, opacity)
+        self.backdrop.draw(dc, source, 255)?;
+        page.draw(dc, source, opacity)
     }
 
     pub(super) fn present(&self, dc: HDC) -> bool {
