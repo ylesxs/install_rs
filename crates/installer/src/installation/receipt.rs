@@ -6,16 +6,20 @@ use std::path::Path;
 use install_rs_bundle::{Bundle, Entry, Index, RECEIPT, Settings, parse_config};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
+use super::upgrade::Scope;
+
 const HEADER: &[u8] = b"InstallRs receipt 3\n";
 
 pub(crate) struct Receipt {
+    pub(super) scope: Scope,
     pub(crate) index: Index,
     pub(crate) settings: Settings,
 }
 
 impl Receipt {
-    pub(crate) fn new(bundle: &Bundle, language: &str) -> Self {
+    pub(super) fn new(bundle: &Bundle, language: &str, folder: &str, scope: Scope) -> Self {
         let mut settings = bundle.settings.clone();
+        folder.clone_into(&mut settings.install_folder);
         settings.payload_dir = None;
         settings.default_install_path = None;
         let mut config = format!(
@@ -24,6 +28,10 @@ impl Receipt {
             settings.install_folder,
             settings.app_exe.as_deref().unwrap_or_default()
         );
+        if settings.upgrade_electron {
+            config.push_str("upgrade=electron-nsis\n");
+            config.push_str(scope.record());
+        }
         for (key, value) in [
             ("app_guid", &settings.app_guid),
             ("product_version", &settings.product_version),
@@ -51,6 +59,7 @@ impl Receipt {
             .map(|(entry, path)| Entry::new(path.to_owned(), entry.directory, 0))
             .collect();
         Self {
+            scope,
             index: Index { config, entries },
             settings,
         }
@@ -84,7 +93,15 @@ impl Receipt {
         let index = Index::decode(input, 0, 0)?;
         let mut settings = Settings::parse(&index.config)?;
         settings.check(&index)?;
-        Ok(Self { index, settings })
+        let scope = Scope::read(&index.config)?;
+        if scope != Scope::User && !settings.upgrade_electron {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(Self {
+            index,
+            settings,
+            scope,
+        })
     }
 }
 

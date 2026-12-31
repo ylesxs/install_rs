@@ -8,6 +8,8 @@ npx @ylesxs/install-rs-pack --resources .\resources --config .\package.conf --ou
 
 Use `--arch x86` to generate a 32-bit installer. The default is `x64`. Copy the included `package.conf.example` to `package.conf` and use its comments to check field defaults, resource paths, and theme colors. The packer compresses individual resources when compression reduces their size. Distribute the generated `MyAppSetup.exe` to users.
 
+Set `launch_on_finish=true` in `package.conf` to close the wizard and then start the application when the user clicks **Finish** after installation or an update. This option defaults to `false`. Set `app_exe` to an EXE in the payload, or use the default `<product_name>.exe`.
+
 ## Node.js API
 
 Install the package in your project with `npm install @ylesxs/install-rs-pack`.

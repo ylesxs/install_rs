@@ -1,0 +1,6 @@
+# Apply the static CRT to the native Zstandard library as well as the final binaries.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static"]
+
+[target.i686-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static"]

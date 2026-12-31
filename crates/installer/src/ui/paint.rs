@@ -148,20 +148,49 @@ impl Painter {
         )
     }
 
+    pub(super) fn backdrop(
+        &self,
+        dc: HDC,
+        layout: Layout,
+        frame: Option<SlideFrame>,
+        palette: &Palette,
+    ) -> Result<()> {
+        with_canvas(dc, layout.client, |canvas| {
+            self.draw_backdrop(canvas, layout, frame, palette)
+        })
+    }
+
+    fn draw_backdrop(
+        &self,
+        canvas: &Canvas,
+        layout: Layout,
+        frame: Option<SlideFrame>,
+        palette: &Palette,
+    ) -> Result<()> {
+        let artwork = self.artwork.borrow();
+        canvas.background(layout.client, 0, layout.client.bottom, palette.background)?;
+        if let (Page::Progress(_), Some(frame)) = (layout.wizard.page, frame) {
+            let area = layout.slideshow_area();
+            if Self::draw_slide(&artwork, canvas, area, frame).is_ok() {
+                return Ok(());
+            }
+            canvas.background(area, area.top, layout.client.bottom, palette.background)?;
+        }
+        let image = artwork.image.as_ref().unwrap_or(&self.default_image);
+        image.draw(canvas, layout.content().image, null())
+    }
+
     pub(crate) fn page(
         &self,
         dc: HDC,
         layout: Layout,
         detail_override: Option<&HSTRING>,
-        location: Option<&HSTRING>,
         frame: Option<SlideFrame>,
         palette: &Palette,
     ) -> Result<()> {
         let page = layout.wizard.page;
         let copy = layout.wizard.text();
         let failed = page == Page::Result(Outcome::Failure);
-        let artwork = self.artwork.borrow();
-        let image = artwork.image.as_ref().unwrap_or(&self.default_image);
         let content = layout.content();
         let format = if content.centered {
             &self.format
@@ -169,16 +198,7 @@ impl Painter {
             &self.left_format
         };
         with_canvas(dc, layout.client, |canvas| {
-            canvas.background(layout.client, 0, layout.client.bottom, palette.background)?;
-            if let (Page::Progress(_), Some(frame)) = (page, frame) {
-                let area = layout.slideshow_area();
-                if Self::draw_slide(&artwork, canvas, area, frame).is_err() {
-                    canvas.background(area, area.top, layout.client.bottom, palette.background)?;
-                    image.draw(canvas, content.image, null())?;
-                }
-            } else {
-                image.draw(canvas, content.image, null())?;
-            }
+            self.draw_backdrop(canvas, layout, frame, palette)?;
             let (title_style, title_color) = if page == Page::Loading {
                 ((layout.px(16), gdi::FontStyleRegular), palette.detail_text)
             } else {
@@ -213,16 +233,6 @@ impl Painter {
                     (layout.px(14), gdi::FontStyleRegular),
                     palette.detail_text,
                     format,
-                )?;
-            }
-            if let (Some(location), Some(area)) = (location, content.location) {
-                self.draw_text(
-                    canvas,
-                    PCWSTR(location.as_ptr()),
-                    area,
-                    (layout.px(13), gdi::FontStyleRegular),
-                    palette.detail_text,
-                    &self.left_format,
                 )?;
             }
             if layout.wizard.shows_directory() {

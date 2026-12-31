@@ -25,7 +25,7 @@ InstallRs 使用 Rust、Win32 和 GDI+ 构建 Windows 安装向导。打包 CLI 
   </tr>
   <tr>
     <td align="center">
-      <a href="docs/screenshots/uninstall-confirm.png"><img src="docs/screenshots/uninstall-confirm.png" width="280" alt="卸载确认，显示待卸载的应用和目录"></a>
+      <a href="docs/screenshots/uninstall-confirm.png"><img src="docs/screenshots/uninstall-confirm.png" width="280" alt="卸载确认，可选择卸载或取消"></a>
       <br><strong>卸载确认</strong>
     </td>
     <td align="center">
@@ -80,12 +80,15 @@ Node.js 项目也可以调用异步的 `pack({ resources, config, output, arch }
 
 | 配置项 | 含义 |
 | --- | --- |
-| `product_name` | 窗口及 Windows 卸载列表中的产品名，默认 `InstallRs App` |
+| `product_name` | 窗口标题、安装与更新的目录页和完成页图标下方、Windows 卸载列表中的产品名，默认 `InstallRs App` |
 | `app_name` | 安装 EXE 文件属性中的应用名。可留空，默认 `InstallRs` |
 | `app_guid` | 当前用户的固定卸载登记键，可填 GUID 或产品标识。省略时按安装实例生成 |
+| `upgrade` | 默认关闭。`electron-nsis` 允许按旧安装身份原地替换 Electron 应用，要求显式填写 `app_guid` 和根目录下的 `app_exe` |
+| `compression` | 默认 `zlib`（6 级）。设置 `zstd` 后以 Zstandard 10 级压缩各文件，并写入帧校验和。两种模式均保留压缩后没有缩小的原文件 |
 | `install_folder` | 安装目标下的应用子目录，默认使用合法的产品名作为目录名 |
 | `default_install_path` | 安装首页预填的路径，支持绝对路径和 `%LOCALAPPDATA%` 等 Windows 环境变量。默认 `%LOCALAPPDATA%\{product_name}`，设置了 `install_folder` 时使用该目录名 |
 | `app_exe` | 相对于 `payload_dir` 的应用入口。省略时优先查找 `产品名.exe`。找不到同名文件或显式填写 `app_exe=` 时，入口打开安装目录。打包时从该 EXE 继承安装包图标，没有可用图标时使用默认图标 |
+| `launch_on_finish` | 默认 `false`。设为 `true` 后，首次安装或更新成功时点击「完成」会关闭向导，再启动应用。应用入口必须是包内的 EXE，可显式配置 `app_exe` 或按产品名查找 |
 | `product_version` | Windows 卸载列表显示的版本号，默认使用安装器版本 |
 | `product_publisher` | Windows 卸载列表显示的发布商，可留空 |
 | `payload_dir` | 相对于资源目录的应用子目录，默认 `.` 表示整个资源目录。设为 `app` 时只安装该目录的内容 |
@@ -99,19 +102,41 @@ Node.js 项目也可以调用异步的 `pack({ resources, config, output, arch }
 
 `default_install_path=%LOCALAPPDATA%\Programs` 与 `install_folder=MyApp` 组合后安装到 `%LOCALAPPDATA%\Programs\MyApp`。所选目录本身以 `MyApp` 结尾时，直接使用该目录。快捷方式和开机自启动按完成页的勾选设置，并使用配置的应用入口。[Windows 环境变量展开](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-expandenvironmentstringsw)
 
-填写 `app_guid` 后，同一 Windows 用户的该产品使用 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\<app_guid>`。同名登记已存在时，安装器保留原有登记和应用文件。版本和发布商分别写入 `DisplayVersion` 和 `Publisher`。[Windows 卸载登记字段](https://learn.microsoft.com/en-us/windows/win32/msi/uninstall-registry-key)
+默认情况下，填写 `app_guid` 后，同一 Windows 用户的该产品使用 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\<app_guid>`。同名登记已存在时，安装器保留原有登记和应用文件。版本和发布商分别写入 `DisplayVersion` 和 `Publisher`。[Windows 卸载登记字段](https://learn.microsoft.com/en-us/windows/win32/msi/uninstall-registry-key)
+
+### 从 Electron NSIS 升级和更改安装目录
+
+Ping 的 Windows 配置同时使用 `compression=zstd` 和 `upgrade=electron-nsis`。Zstd 包使用 `InstallRsBundle3` 文件尾标识，安装器内置解压器。默认 zlib 包沿用 `InstallRsBundle2`。压缩方式不影响安装标识和已安装的文件清单，旧版 zlib 安装可直接升级。
+
+从 0.1.4 起，`upgrade=electron-nsis` 支持 Ping 自定义 NSIS 的 `uninst.exe` 和 electron-builder 的 `Uninstall <应用>.exe`。沿用旧版 GUID、显示名和主程序名。安装器检查 HKLM 64/32 位视图和 HKCU 下的卸载登记，核对旧 `Software\<GUID>\InstallLocation`、卸载命令、主程序和 `resources\app.asar`。发现重复或不匹配的登记会停止。升级和卸载机器级安装时会请求管理员权限。
+
+识别到唯一匹配的安装后，向导在图标下方显示应用名称，并预填原安装路径。可手动编辑完整路径，或点击「更换目录」打开系统文件夹选择器。选中空目录时直接使用它。选中盘符或已有文件的父目录时，向导会在输入框中补上应用子目录，例如选择 `D:\` 后显示 `D:\Ping Chat Dev`。选中原安装目录或目录名已与应用目录名相同时，保留所选路径。
+
+输入框显示最终安装目录，可继续修改。除原目录外，目标须是空目录或尚未创建的本地目录，不能和原目录互相包含。目录错误时弹窗提示并保留输入。确认路径后点击底部的「开始更新」。
+
+点击「开始更新」后，安装器在目标盘暂存新文件，再按原主程序的完整路径请求应用正常退出，包括隐藏到托盘的 Electron 窗口。其他目录的同名程序不受影响。安装器最多等待 12 秒，不强制结束进程。若应用拒绝退出、超时或文件仍被占用，向导会提示手动退出。关闭应用后点击「重试」沿用已确认的路径。
+
+修改路径时，安装器在原盘备份可确认归属的旧文件，在目标盘安装新文件，同时更新卸载登记、可识别的快捷方式与自启动项。旧目录中的用户文件留在原位。原目录已空时会尝试移除该目录。
+
+提交时备份待替换文件，更新原卸载项指向 `Uinstall.exe`。文件占用或登记失败时尝试恢复。首次迁移以新负载的相对路径和匹配的旧卸载程序为替换范围，旧版未列清单的其他文件会保留。后续升级按 InstallRs 记录清理过期应用文件，遇到新路径与用户文件冲突时回滚。此模式允许同版本重装，不比较版本高低。
+
+首次安装使用当前用户范围，点击「完成」时添加开始菜单入口。升级沿用可识别的桌面和启动项选择。应用数据目录不参与迁移。
+
+Ping 的 Windows 包启用了 `launch_on_finish=true`。首次安装和更新成功后，点击「完成」会立即隐藏向导并保存快捷方式和开机自启动选项。保存失败时恢复完成页，方便重试。保存成功后先关闭向导，再从最终安装目录启动应用一次，工作目录为入口 EXE 所在目录。直接关闭窗口、取消或卸载不会触发启动。若启动失败，独立弹窗会提示手动打开应用，已完成的安装会保留。
 
 ## 安装与卸载
 
 1. 运行 CLI 生成的对应架构安装包。在首页可直接开始安装，也可修改或浏览安装目录。安装包将应用文件写入 `install_folder` 指定的子目录。
-2. 在完成页按需勾选「创建快捷方式」或「开机自启动」，再点击「完成」。两项默认未勾选。
-3. 双击安装目录中的 `Uinstall.exe`，或在 Windows「程序和功能」中按产品名选择卸载。卸载窗口显示目标目录，确认后显示进度和结果。程序清理登记的应用文件及入口，保留用户添加的文件。
+2. 在完成页按需勾选「创建快捷方式」或「开机自启动」，再点击「完成」。全新安装时两项默认未勾选。
+3. 双击安装目录中的 `Uinstall.exe`，或在 Windows「程序和功能」中按产品名选择卸载。向导会询问「是否卸载此应用？」，默认选中「取消」。点击「卸载」后显示进度和结果。程序清理登记的应用文件及入口，保留用户添加的文件。
 
 应用负载根目录中的 `Uinstall.exe` 文件名由安装器保留。已有同名文件或目录时，打包器会提示冲突。
 
 安装期间可点击右上角关闭按钮请求取消。目录无效或安装目标中已有同名目录时，向导会弹框说明原因，可更换目录后重试。
 
 ## 界面主题
+
+安装、更新和卸载向导切换页面时，会预先绘制新页面，先淡出原来的文字和控件，再淡入新内容。卸载各页的插画固定在左侧。Windows 关闭动画效果时，向导直接显示新页面。
 
 安装和卸载向导跟随 Windows「设置 → 个性化 → 颜色」中的应用模式，使用整窗渐变背景。启动时使用当前浅色或深色配色，运行中切换会立即更新向导页面和控件，保留正在填写的内容及进度。读取不到应用模式时使用浅色。Windows 文件夹选择器和原生提示框由系统绘制。[Windows 应用颜色设置](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common#personalization---colors)
 
@@ -149,7 +174,7 @@ language=en-US
 
 ## 安装插画与进度轮播
 
-把自定义插画放在 `resources/images/welcome.png`，并在 `package.conf` 中设置 `welcome_image=images/welcome.png`。打包后，安装首页和完成页使用内嵌的插画。图片缺失或无法读取时显示内置插画。
+把自定义插画放在 `resources/images/welcome.png`，并在 `package.conf` 中设置 `welcome_image=images/welcome.png`。图片缺失或无法读取时显示内置插画。首次安装和更新时，目录页与完成页都在插画下方只显示 `product_name`。目录栏下方是底部居中的「开始安装」或「开始更新」按钮。
 
 设置 `loading_image=images/loading.png` 可指定安装向导初始化期间的插画。图片从资源目录读取并随安装 EXE 内嵌。省略此项、图片缺失或无法读取时使用内置加载环。欢迎页和轮播资源准备好后会自动进入安装首页。[内置加载图](assets/loading.png)
 
@@ -189,7 +214,7 @@ rustup target add i686-pc-windows-msvc
 .\scripts\package-windows.ps1 -Architecture x86
 ```
 
-脚本从 Cargo 读取版本号，在 `target\distribution` 下生成 `InstallRs-0.1.3-windows-x64.exe` 或 `InstallRs-0.1.3-windows-x86.exe` 安装器模板，以及 SHA-256 校验文件和许可副本。直接运行模板时会提示使用打包器生成安装包。当前 0.1.3 候选包尚未签名。
+脚本从 Cargo 读取版本号，在 `target\distribution` 下生成 `InstallRs-0.1.4-windows-x64.exe` 或 `InstallRs-0.1.4-windows-x86.exe` 安装器模板，以及 SHA-256 校验文件和许可副本。直接运行模板时会提示使用打包器生成安装包。当前 0.1.4 候选包尚未签名。
 
 生成两种架构的模板后，在面向 x86 目标的开发人员 PowerShell 中构建自带模板的打包 CLI。
 
@@ -205,6 +230,12 @@ rustup target add i686-pc-windows-msvc
 .\scripts\verify-cli.ps1 -Cli .\target\distribution\install-rs-pack.exe
 ```
 
+在 Windows 交互桌面运行 `scripts/verify-upgrade.ps1 -Cli .\target\distribution\install-rs-pack.exe`，用随机 GUID 和临时目录验证两种旧登记、确认原目录、按钮布局、占用回滚、重试、再次升级和卸载。加 `-MoveDirectory` 会覆盖目录校验、改到空目录、再迁移到系统临时目录下的新路径、快捷方式更新和用户文件保留。当前用户范围还会用系统目录选择器验证选中非空父目录后回填应用子目录。脚本用系统 .NET Framework 编译临时 x86 托盘测试程序，检查同名进程隔离、拒绝关闭和手动退出提示。默认用 HKCU，在管理员 x64 PowerShell 加 `-Machine` 可验证 HKLM。可选的 `-OldAppDirectory`、`-AppDirectory` 和 `-Executable` 指定旧、新 x64 应用目录和主程序文件名。脚本不会启动这两个目录中的客户端。主要测试文件保存在 `target/upgrade-*`。
+
+默认两次升级都用 Zstd 包。可传入 `-PreviousCli` 指向支持自动升级的上一版 zlib 打包器。此时第一轮使用旧 CLI 和旧应用目录生成过渡包，第二轮改用新 CLI 和新应用目录，另外验证原安装标识和过期文件清理。
+
+传入 `-LaunchOnFinish` 可用脚本生成的临时测试程序核对启动时机、启动次数、程序路径和工作目录。结合 `-MoveDirectory` 验证跨盘更新。省略此开关时检查默认不会启动。即使开启测试，脚本也不会为外部传入的应用目录启用自动启动。
+
 验证安装流程时，准备应用资源目录和 `package.conf`，运行打包 CLI 并启动生成的 EXE。
 
 ```powershell
@@ -216,12 +247,12 @@ rustup target add i686-pc-windows-msvc
 
 ## npm 打包与 GitHub 自动发布
 
-生成原生 CLI 后，在仓库根目录生成 npm 归档。以当前版本为例，`@ylesxs/install-rs-pack` 的产物路径是 `target\distribution\ylesxs-install-rs-pack-0.1.3.tgz`。
+生成原生 CLI 后，在仓库根目录生成 npm 归档。以当前版本为例，`@ylesxs/install-rs-pack` 的产物路径是 `target\distribution\ylesxs-install-rs-pack-0.1.4.tgz`。
 
 ```powershell
 npm ci
 npm run pack:npm
-npm install -g .\target\distribution\ylesxs-install-rs-pack-0.1.3.tgz
+npm install -g .\target\distribution\ylesxs-install-rs-pack-0.1.4.tgz
 install-rs-pack --help
 ```
 
@@ -231,7 +262,7 @@ install-rs-pack --help
 
 ```powershell
 npm login --registry https://registry.npmjs.org/
-npm publish .\target\distribution\ylesxs-install-rs-pack-0.1.3.tgz --access public --ignore-scripts
+npm publish .\target\distribution\ylesxs-install-rs-pack-0.1.4.tgz --access public --ignore-scripts
 ```
 
 首版发布后，在 npm 的 `@ylesxs/install-rs-pack` 包设置中添加 GitHub Trusted Publisher。仓库所有者填 `ylesxs`，仓库名填 `install_rs`，工作流文件名填 `release.yml`，环境名留空，并允许直接执行 `npm publish`。[npm 可信发布文档](https://docs.npmjs.com/trusted-publishers/)

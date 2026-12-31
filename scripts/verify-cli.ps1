@@ -20,7 +20,8 @@ function Assert-InstallerBundle(
     [string]$File,
     [uint16]$Machine,
     [string]$Config,
-    [byte[]]$Payload
+    [byte[]]$Payload,
+    [switch]$Zstd
 ) {
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($File))
     try {
@@ -38,8 +39,8 @@ function Assert-InstallerBundle(
         $engineLength = $reader.ReadUInt64()
         $indexLength = $reader.ReadUInt64()
         $magic = [Text.Encoding]::ASCII.GetString($reader.ReadBytes(16))
-        if ($magic -cne 'InstallRsBundle2' -or $engineLength -eq 0 -or
-            $engineLength + $indexLength + $Payload.Length -ne $footer) {
+        $expectedMagic = if ($Zstd) { 'InstallRsBundle3' } else { 'InstallRsBundle2' }
+        if ($magic -cne $expectedMagic -or $engineLength -eq 0) {
             throw 'Installer bundle footer does not describe the expected fixture.'
         }
 
@@ -53,12 +54,22 @@ function Assert-InstallerBundle(
             throw 'Installer bundle is missing the fixture directory.'
         }
         if ($reader.ReadByte() -ne 0 -or (Read-BundleText $reader) -cne 'app/verify.dat' -or
-            $reader.ReadUInt64() -ne $Payload.Length -or $reader.ReadUInt64() -ne $Payload.Length -or
-            $reader.BaseStream.Position -ne $footer) {
+            $reader.ReadUInt64() -ne $Payload.Length) {
             throw 'Installer bundle has an unexpected fixture file entry.'
+        }
+        $stored = $reader.ReadUInt64()
+        if ($engineLength + $indexLength + $stored -ne $footer -or $reader.BaseStream.Position -ne $footer) {
+            throw 'Inconsistent resource lengths in bundle index.'
         }
 
         $reader.BaseStream.Position = $engineLength
+        if ($Zstd) {
+            if ($stored -ge $Payload.Length -or $reader.ReadUInt32() -ne 0xFD2FB528L) {
+                throw 'Expected a smaller Zstandard frame.'
+            }
+            return
+        }
+        if ($stored -ne $Payload.Length) { throw 'Expected the short resource to be stored verbatim.' }
         $actual = $reader.ReadBytes($Payload.Length)
         if ([Convert]::ToBase64String($actual) -cne [Convert]::ToBase64String($Payload)) {
             throw 'Embedded fixture bytes do not match the CLI input.'
@@ -102,6 +113,19 @@ try {
             throw "Unexpected installer metadata for $architecture."
         }
         Write-Output "Verified CLI installer for $architecture."
+    }
+
+    $config += 'compression=zstd' + [char]10
+    [IO.File]::WriteAllText($configPath, $config, [Text.UTF8Encoding]::new($false))
+    $payload = [byte[]]::new(65536)
+    [IO.File]::WriteAllBytes((Join-Path $payloadDir 'verify.dat'), $payload)
+    foreach ($architecture in 'x64', 'x86') {
+        $output = Join-Path $fixture "CLI Zstd $architecture.exe"
+        & $cliPath --resources $resources --config $configPath --output $output --arch $architecture
+        if ($LASTEXITCODE -ne 0) { throw "Zstd CLI packaging failed for $architecture." }
+        $machine = if ($architecture -eq 'x64') { 0x8664 } else { 0x014C }
+        Assert-InstallerBundle $output $machine $config $payload -Zstd
+        Write-Output "Verified Zstandard frame for $architecture."
     }
 } finally {
     if (Test-Path -LiteralPath $fixture -PathType Container) {

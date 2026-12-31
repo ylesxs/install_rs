@@ -1,19 +1,28 @@
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use install_rs_bundle::{Bundle, RECEIPT, UNINSTALLER_EXE};
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, MoveFileW};
+use windows::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_DELETE, MoveFileW,
+};
 use windows::core::PCWSTR;
 
 use crate::i18n::{self, format_text, tr};
 use crate::installation::directory;
-use crate::installation::integration::{IntegrationResult, PACKAGE_ID, Package};
+use crate::installation::integration::{
+    IntegrationResult, PACKAGE_ID, Package, Registration, unique_id,
+};
 use crate::installation::receipt::Receipt;
+use crate::installation::upgrade::{Previous, Source};
+
+mod running;
 
 const COPY_CHUNK_SIZE: usize = 64 * 1024;
 static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
@@ -22,10 +31,27 @@ static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
 pub(crate) enum InstallError {
     Cancelled,
     Directory(String),
+    InUse(String),
     Failed(String),
 }
 
 impl InstallError {
+    fn in_use() -> Self {
+        Self::InUse(format_text(
+            "upgrade.in_use",
+            &[("product", &tr("app.display_name"))],
+        ))
+    }
+
+    fn replacing(error: io::Error) -> Self {
+        match error.raw_os_error().map(|code| code as u32) {
+            Some(code) if code == ERROR_SHARING_VIOLATION.0 || code == ERROR_LOCK_VIOLATION.0 => {
+                Self::in_use()
+            }
+            _ => Self::io("upgrade.busy", error),
+        }
+    }
+
     fn io(key: &'static str, error: io::Error) -> Self {
         Self::Failed(io_message(key, error))
     }
@@ -51,7 +77,11 @@ pub(crate) struct InstallTask {
 }
 
 impl InstallTask {
-    pub(crate) fn start(destination: PathBuf, bundle: Arc<Bundle>) -> io::Result<Self> {
+    pub(crate) fn start(
+        destination: PathBuf,
+        bundle: Arc<Bundle>,
+        previous: Option<Previous>,
+    ) -> io::Result<Self> {
         let executable = std::env::current_exe()?;
         let control = Arc::new(Control::default());
         let worker_control = Arc::clone(&control);
@@ -63,6 +93,7 @@ impl InstallTask {
                     &worker_control,
                     &executable,
                     &bundle,
+                    previous.as_ref(),
                     Package::register,
                 )
             })?;
@@ -176,15 +207,62 @@ fn install(
     control: &Control,
     executable: &Path,
     bundle: &Bundle,
+    previous: Option<&Previous>,
     register: impl FnOnce(&Package) -> IntegrationResult,
 ) -> InstallResult<Package> {
+    if Previous::find(&bundle.settings)
+        .map_err(InstallError::Failed)?
+        .as_ref()
+        != previous
+    {
+        return Err(InstallError::Failed(
+            tr("registry.installation_mismatch").to_owned(),
+        ));
+    }
     let mut changes = Changes::default();
-    let result = stage_package(path, control, &mut changes, executable, bundle).and_then(
+    let result = stage_package(path, control, &mut changes, executable, bundle, previous).and_then(
         |(stage, package)| {
-            control.begin_publish()?;
-            publish_package(&stage, &package.root)?;
-            changes.published(&stage, &package.root);
-            register(&package).map_err(InstallError::Failed)?;
+            if let Some(previous) = previous {
+                // Do not interrupt the application until the replacement is staged and the
+                // original registration is still valid. Recheck it after waiting for exit.
+                previous
+                    .open(&bundle.settings)
+                    .map_err(InstallError::Failed)?;
+                let exe = bundle.settings.app_exe.as_deref().ok_or_else(|| {
+                    InstallError::Failed(tr("registry.installation_mismatch").to_owned())
+                })?;
+                running::close(&previous.root.join(exe), control)?;
+                control.begin_publish()?;
+                let key = previous
+                    .open(&bundle.settings)
+                    .map_err(InstallError::Failed)?;
+                replace(
+                    &stage,
+                    &package,
+                    previous,
+                    &mut changes,
+                    control,
+                    |changes| {
+                        if !previous.same_folder(&package.root) {
+                            package.relocate_integration(previous, &key, changes)?;
+                        }
+                        package.write_registration(&key, matches!(previous.source, Source::Nsis(_)))
+                    },
+                )?;
+                changes.discard_stage(&stage);
+                if !previous.same_folder(&package.root) {
+                    // Leave the original directory intact if it still contains user files.
+                    let _ = fs::remove_dir(&previous.root);
+                } else if matches!(previous.source, Source::Nsis(_)) {
+                    // The upgrade is committed. An inaccessible menu must not roll back the payload.
+                    let _ = super::upgrade::legacy_menu(&package, false);
+                }
+            } else {
+                control.begin_publish()?;
+                publish_package(&stage, &package.root)?;
+                changes.published(&stage, &package.root);
+                register(&package).map_err(InstallError::Failed)?;
+            }
             Ok(package)
         },
     );
@@ -199,27 +277,54 @@ fn stage_package(
     changes: &mut Changes,
     executable: &Path,
     bundle: &Bundle,
+    previous: Option<&Previous>,
 ) -> InstallResult<(PathBuf, Package)> {
     control.checkpoint()?;
-    let folder = bundle.settings.install_folder.as_str();
-    let parent = path
-        .parent()
-        .filter(|_| {
-            path.file_name()
-                .is_some_and(|name| name.eq_ignore_ascii_case(folder))
-        })
-        .unwrap_or(path);
-    let target = prepare_destination(parent, control, changes)?;
-    let destination = target.join(folder);
-    match destination.symlink_metadata() {
-        Ok(_) => return Err(package_exists(folder)),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(InstallError::directory_io("install.inspect_dir", error)),
-    }
+    let destination = if let Some(previous) = previous {
+        let selected = previous
+            .destination(path)
+            .map_err(InstallError::Directory)?;
+        let destination = prepare_destination(&selected, control, changes)?;
+        if !previous.same_folder(&destination) && !super::upgrade::empty_directory(&destination) {
+            return Err(InstallError::Directory(tr("upgrade.location").to_owned()));
+        }
+        destination
+    } else {
+        let folder = bundle.settings.install_folder.as_str();
+        let parent = path
+            .parent()
+            .filter(|_| {
+                path.file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(folder))
+            })
+            .unwrap_or(path);
+        let destination = prepare_destination(parent, control, changes)?.join(folder);
+        match destination.symlink_metadata() {
+            Ok(_) => return Err(package_exists(folder)),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(InstallError::directory_io("install.inspect_dir", error)),
+        }
+        destination
+    };
 
-    let receipt = Receipt::new(bundle, &i18n::snapshot());
-    let package = Package::new(destination, receipt).map_err(InstallError::Failed)?;
-    let stage = changes.create_stage(&target, control)?;
+    let folder = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| InstallError::Directory(tr("directory.invalid").to_owned()))?;
+    let scope = previous.map(|old| old.scope).unwrap_or_default();
+    let receipt = Receipt::new(bundle, &i18n::snapshot(), folder, scope);
+    let parent = destination
+        .parent()
+        .ok_or_else(|| InstallError::Directory(tr("directory.invalid").to_owned()))?;
+    let stage = changes.create_stage(parent, control)?;
+    let mut package = Package::new(destination, receipt).map_err(InstallError::Failed)?;
+    if let Some(Previous {
+        source: Source::InstallRs(id),
+        ..
+    }) = previous
+    {
+        package.id.clone_from(id);
+    }
     write_bundle(
         &stage,
         control,
@@ -233,6 +338,20 @@ fn stage_package(
 }
 
 fn publish_package(stage: &Path, destination: &Path) -> InstallResult {
+    move_new(stage, destination).map_err(|error| {
+        if destination.symlink_metadata().is_ok() {
+            let name = destination
+                .file_name()
+                .unwrap_or(destination.as_os_str())
+                .to_string_lossy();
+            package_exists(&name)
+        } else {
+            InstallError::directory_io("install.publish", error)
+        }
+    })
+}
+
+fn move_new(stage: &Path, destination: &Path) -> io::Result<()> {
     let stage_path = directory::wide_path(stage);
     let destination_path = directory::wide_path(destination);
     // SAFETY: Both buffers are NUL-terminated absolute paths and outlive the call.
@@ -243,17 +362,138 @@ fn publish_package(stage: &Path, destination: &Path) -> InstallResult {
             PCWSTR(destination_path.as_ptr()),
         )
     };
-    moved.map_err(|error| {
-        if destination.symlink_metadata().is_ok() {
-            let name = destination
-                .file_name()
-                .unwrap_or(destination.as_os_str())
-                .to_string_lossy();
-            package_exists(&name)
-        } else {
-            InstallError::directory_io("install.publish", error.into())
+    moved.map_err(Into::into)
+}
+
+// Move only known files into a private staging directory. A failed move or registry
+// update unwinds the same journal as a cancelled fresh install, in reverse order.
+fn replace(
+    stage: &Path,
+    package: &Package,
+    previous: &Previous,
+    changes: &mut Changes,
+    control: &Control,
+    register: impl FnOnce(&mut Changes) -> IntegrationResult,
+) -> InstallResult {
+    let root = &package.root;
+    let moving = !previous.same_folder(root);
+    if moving && !super::upgrade::empty_directory(root) {
+        return Err(InstallError::Directory(tr("upgrade.location").to_owned()));
+    }
+    // Keep each rename on its own volume, including when the selected drive changed.
+    let backup = changes.create_stage(if moving { &previous.root } else { stage }, control)?;
+    let mut save = |name: &str| -> InstallResult {
+        let Some(path) =
+            super::maintenance::owned_path(&previous.root, name).map_err(InstallError::Failed)?
+        else {
+            return Ok(());
+        };
+        match path.symlink_metadata() {
+            Ok(meta)
+                if meta.is_file()
+                    && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            _ => return Err(package_exists(name)),
         }
-    })
+        // A mapped Electron executable may be renameable while it is running.
+        // Package::lock already holds the marker exclusively and allows renaming.
+        let _guard = if name == PACKAGE_ID {
+            None
+        } else {
+            Some(
+                OpenOptions::new()
+                    .write(true)
+                    .share_mode(FILE_SHARE_DELETE.0)
+                    .open(&path)
+                    .map_err(InstallError::replacing)?,
+            )
+        };
+        let saved = backup.join(changes.created.len().to_string());
+        move_new(&path, &saved).map_err(InstallError::replacing)?;
+        changes.created.push(Created::Saved {
+            saved,
+            original: path,
+        });
+        Ok(())
+    };
+    let entries = &package.receipt.index.entries;
+    let _lock;
+    let old;
+    let previous_entries;
+    match &previous.source {
+        Source::InstallRs(id) => {
+            old = Package::read(&previous.root).map_err(InstallError::Failed)?;
+            if old.id != *id {
+                return Err(InstallError::Failed(
+                    tr("registry.installation_mismatch").to_owned(),
+                ));
+            }
+            _lock = old.lock().map_err(InstallError::Failed)?;
+            old.registration(super::integration::UNINSTALL_KEY)
+                .map_err(InstallError::Failed)?;
+            previous_entries = &old.receipt.index.entries;
+            save(UNINSTALLER_EXE)?;
+            save(RECEIPT)?;
+            if moving {
+                save(PACKAGE_ID)?;
+            }
+        }
+        Source::Nsis(uninstaller) => {
+            // NSIS has no receipt. Never infer ownership of the entire installation tree.
+            save(uninstaller)?;
+            previous_entries = entries;
+        }
+    }
+    for entry in previous_entries {
+        if !entry.directory {
+            save(&entry.path)?;
+        }
+    }
+
+    let publish = |name: &str, changes: &mut Changes| -> InstallResult {
+        let path = root.join(name);
+        move_new(&stage.join(name), &path)
+            .map_err(|error| InstallError::io("install.publish", error))?;
+        changes.created.push(Created::File(path));
+        Ok(())
+    };
+    for entry in entries {
+        if entry.directory {
+            let path = root.join(&entry.path);
+            match fs::create_dir(&path) {
+                Ok(()) => changes.created.push(Created::TargetDirectory(path)),
+                Err(error)
+                    if error.kind() == ErrorKind::AlreadyExists
+                        && path.symlink_metadata().is_ok_and(|meta| {
+                            meta.is_dir()
+                                && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+                        }) => {}
+                Err(error) => return Err(InstallError::io("install.create_dir", error)),
+            }
+        } else {
+            publish(&entry.path, changes)?;
+        }
+    }
+    if moving || matches!(previous.source, Source::Nsis(_)) {
+        publish(PACKAGE_ID, changes)?;
+    }
+    publish(UNINSTALLER_EXE, changes)?;
+    publish(RECEIPT, changes)?;
+    register(changes).map_err(InstallError::Failed)?;
+    if moving {
+        for entry in previous_entries
+            .iter()
+            .rev()
+            .filter(|entry| entry.directory)
+        {
+            if let Ok(Some(path)) = super::maintenance::owned_path(&previous.root, &entry.path)
+                && super::upgrade::empty_directory(&path)
+            {
+                let _ = fs::remove_dir(path);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn prepare_destination(
@@ -427,17 +667,78 @@ fn write_file(
 }
 
 enum Created {
+    Saved {
+        saved: PathBuf,
+        original: PathBuf,
+    },
+    Registry {
+        key: Registration,
+        name: OsString,
+        value: OsString,
+    },
     File(PathBuf),
     StageDirectory(PathBuf),
     TargetDirectory(PathBuf),
 }
 
 #[derive(Default)]
-struct Changes {
+pub(super) struct Changes {
     created: Vec<Created>,
 }
 
 impl Changes {
+    pub(super) fn replace_value(
+        &mut self,
+        key: Registration,
+        name: &OsStr,
+        value: OsString,
+        replacement: Option<&OsStr>,
+    ) -> IntegrationResult {
+        let wide = directory::wide_path(Path::new(name));
+        match replacement {
+            Some(text) => key.set(PCWSTR(wide.as_ptr()), text)?,
+            None => key.delete(PCWSTR(wide.as_ptr()))?,
+        }
+        self.created.push(Created::Registry {
+            key,
+            name: name.to_owned(),
+            value,
+        });
+        Ok(())
+    }
+
+    // Keep original shortcuts beside their source to allow rollback across drives.
+    pub(super) fn save_link(&mut self, path: &Path) -> IntegrationResult {
+        let saved = path.with_file_name(format!(".install-rs-{}.bak", unique_id()?));
+        move_new(path, &saved).map_err(|e| i18n::error("link.remove", e))?;
+        self.created.push(Created::Saved {
+            saved,
+            original: path.to_owned(),
+        });
+        Ok(())
+    }
+
+    pub(super) fn created_link(&mut self, path: &Path) {
+        self.created.push(Created::File(path.to_owned()));
+    }
+
+    fn discard_stage(&self, stage: &Path) {
+        for entry in self.created.iter().rev() {
+            match entry {
+                Created::Saved { saved, .. } => {
+                    let _ = fs::remove_file(saved);
+                }
+                Created::File(path) if path.starts_with(stage) => {
+                    let _ = fs::remove_file(path);
+                }
+                Created::StageDirectory(path) => {
+                    let _ = fs::remove_dir(path);
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn published(&mut self, stage: &Path, destination: &Path) {
         for entry in &mut self.created {
             if let Created::File(path) | Created::StageDirectory(path) = entry
@@ -467,6 +768,7 @@ impl Changes {
             InstallError::Directory(message) => {
                 InstallError::Directory(format!("{message}\n{note}"))
             }
+            InstallError::InUse(message) => InstallError::InUse(format!("{message}\n{note}")),
             InstallError::Failed(message) => InstallError::Failed(format!("{message}\n{note}")),
         })
     }
@@ -493,6 +795,12 @@ impl Changes {
         let mut first_error = None;
         for entry in self.created.drain(..).rev() {
             let result = match entry {
+                Created::Saved { saved, original } => move_new(&saved, &original),
+                Created::Registry { key, name, value } => {
+                    let name = directory::wide_path(Path::new(&name));
+                    key.set(PCWSTR(name.as_ptr()), &value)
+                        .map_err(io::Error::other)
+                }
                 Created::File(path) => fs::remove_file(path),
                 Created::StageDirectory(path) => fs::remove_dir(path),
                 Created::TargetDirectory(path) => fs::remove_dir(path).or_else(|error| {
@@ -558,7 +866,7 @@ mod tests {
 
     impl TestBundle {
         fn new() -> Self {
-            use install_rs_bundle::{Entry, Index, write_footer};
+            use install_rs_bundle::{Compression, Entry, Index, write_footer};
 
             let directory = TestDirectory::new();
             let image = directory.0.join("installer.exe");
@@ -574,7 +882,13 @@ mod tests {
             let mut output = File::create(&image).unwrap();
             output.write_all(template).unwrap();
             output.write_all(PAYLOAD).unwrap();
-            write_footer(&mut output, template.len() as u64, &index).unwrap();
+            write_footer(
+                &mut output,
+                template.len() as u64,
+                &index,
+                Compression::Zlib,
+            )
+            .unwrap();
             drop(output);
 
             let bundle = Bundle::open(&image).unwrap().unwrap();
@@ -586,8 +900,256 @@ mod tests {
         }
 
         fn install(&self, path: &Path, control: &Control) -> InstallResult<Package> {
-            install(path, control, &self.image, &self.bundle, |_| Ok(()))
+            install(path, control, &self.image, &self.bundle, None, |_| Ok(()))
         }
+    }
+
+    #[test]
+    fn choosing_an_update_folder_suggests_a_safe_destination_before_confirmation() {
+        use crate::installation::integration::shell_path;
+        let test = TestDirectory::new();
+        let parent = shell_path(&test.0);
+        let old = Previous {
+            root: parent.join("Old"),
+            scope: Default::default(),
+            source: Source::Nsis("uninst.exe".into()),
+        };
+        fs::create_dir(&old.root).unwrap();
+        fs::write(old.root.join("Chat.exe"), PAYLOAD).unwrap();
+        let pick = |path: &Path| old.picked_directory(path.to_owned(), APP_FOLDER);
+        assert_eq!(pick(&old.root), old.root);
+        let drive = parent.ancestors().last().unwrap();
+        assert_eq!(pick(drive), drive.join(APP_FOLDER));
+        let custom = parent.join("自选目录");
+        fs::create_dir(&custom).unwrap();
+        assert_eq!(pick(&custom), custom);
+        fs::write(custom.join("keep.txt"), b"existing").unwrap();
+        let suggested = custom.join(APP_FOLDER);
+        assert_eq!(pick(&custom), suggested);
+        assert_eq!(old.destination(&suggested).unwrap(), suggested);
+        assert!(!suggested.exists());
+        fs::create_dir(&suggested).unwrap();
+        fs::write(suggested.join("keep.txt"), b"existing").unwrap();
+        assert_eq!(pick(&suggested), suggested);
+        assert!(old.destination(&suggested).is_err());
+    }
+
+    #[test]
+    fn moving_an_install_keeps_its_identity_and_leaves_user_files_behind() {
+        use crate::installation::integration::{UNINSTALL_KEY, shell_path, unique_id};
+        struct Cleanup(Package);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self.0.unregister_at(UNINSTALL_KEY);
+            }
+        }
+
+        let test = TestDirectory::new();
+        let mut fixture = TestBundle::new();
+        let bundle = &mut fixture.bundle;
+        bundle.settings.upgrade_electron = true;
+        bundle.settings.app_guid = Some(unique_id().unwrap());
+        bundle.settings.app_exe = Some("Chat.exe".into());
+        bundle.index.entries[0].path = "Chat.exe".into();
+        let original = shell_path(&test.0.join(APP_FOLDER));
+        let apply = |path: &Path, previous| {
+            install(
+                path,
+                &Control::default(),
+                &fixture.image,
+                bundle,
+                previous,
+                Package::register,
+            )
+        };
+        let first = Cleanup(apply(&original, None).unwrap());
+        let old = Previous::find(&bundle.settings).unwrap().unwrap();
+        let target = shell_path(&test.0.join("新位置"));
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("keep.txt"), b"existing").unwrap();
+        fs::write(original.join("user.txt"), b"user").unwrap();
+        for invalid in [
+            &target,
+            &original.join("nested"),
+            original.parent().unwrap(),
+        ] {
+            assert!(matches!(
+                apply(invalid, Some(&old)),
+                Err(InstallError::Directory(_))
+            ));
+        }
+        assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"existing");
+        assert_eq!(Previous::find(&bundle.settings).unwrap().unwrap(), old);
+        fs::remove_file(target.join("keep.txt")).unwrap();
+
+        // Simulate a late registration failure after publishing all files, replacing
+        // a link and updating an existing registry value. The old app must still work.
+        let mut changes = Changes::default();
+        let control = Control::default();
+        let (stage, staged) = stage_package(
+            &target,
+            &control,
+            &mut changes,
+            &fixture.image,
+            bundle,
+            Some(&old),
+        )
+        .unwrap();
+        let link = original.join("test.lnk");
+        fs::write(&link, b"original link").unwrap();
+        let prior_key = first.0.registration(UNINSTALL_KEY).unwrap();
+        let result = replace(&stage, &staged, &old, &mut changes, &control, |log| {
+            log.save_link(&link)?;
+            fs::write(&link, b"moved link").unwrap();
+            log.created_link(&link);
+            log.replace_value(
+                prior_key,
+                OsStr::new("InstallLocation"),
+                original.clone().into_os_string(),
+                Some(target.as_os_str()),
+            )?;
+            Err("registration failed".into())
+        });
+        assert!(
+            matches!(changes.finish(result), Err(InstallError::Failed(message)) if message == "registration failed")
+        );
+        assert_eq!(fs::read(&link).unwrap(), b"original link");
+        fs::remove_file(&link).unwrap();
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        assert_eq!(Previous::find(&bundle.settings).unwrap().unwrap(), old);
+        assert_eq!(fs::read(original.join("Chat.exe")).unwrap(), PAYLOAD);
+        let moved = apply(&target, Some(&old)).unwrap();
+        assert_eq!(shell_path(&moved.root), target);
+        assert_eq!(moved.id, first.0.id);
+        assert!(moved.registration(UNINSTALL_KEY).is_ok());
+        assert_eq!(fs::read(target.join("Chat.exe")).unwrap(), PAYLOAD);
+        assert_eq!(fs::read(original.join("user.txt")).unwrap(), b"user");
+        assert_eq!(fs::read_dir(&original).unwrap().count(), 1);
+        let again = Previous::find(&bundle.settings).unwrap().unwrap();
+        assert_eq!(again.root, target);
+        let other = shell_path(&test.0.join("new parent/other"));
+        let moved = apply(&other, Some(&again)).unwrap();
+        assert_eq!(shell_path(&moved.root), other);
+        assert!(!target.exists());
+        assert!(
+            Package::read(&other)
+                .unwrap()
+                .registration(UNINSTALL_KEY)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn receipt_upgrade_rejects_untracked_collisions_and_removes_obsolete_files() {
+        use crate::installation::integration::{UNINSTALL_KEY, shell_path, unique_id};
+        use install_rs_bundle::Entry;
+
+        struct Cleanup(Package);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self.0.unregister_at(UNINSTALL_KEY);
+            }
+        }
+        let test = TestDirectory::new();
+        let mut fixture = TestBundle::new();
+        let bundle = &mut fixture.bundle;
+        bundle.settings.upgrade_electron = true;
+        bundle.settings.app_guid = Some(unique_id().unwrap());
+        bundle.settings.app_exe = Some("Chat.exe".into());
+        bundle.index.entries[0].path = "Chat.exe".into();
+        bundle
+            .index
+            .entries
+            .push(Entry::new("old.dll".into(), false, 0));
+        let target = shell_path(&test.0.join(APP_FOLDER));
+        let apply = |bundle: &Bundle, previous| {
+            install(
+                &target,
+                &Control::default(),
+                &fixture.image,
+                bundle,
+                previous,
+                Package::register,
+            )
+        };
+        let first = Cleanup(apply(bundle, None).unwrap());
+        let previous = Previous::find(&bundle.settings).unwrap().unwrap();
+        let extra = target.join("user.txt");
+        fs::write(&extra, b"user").unwrap();
+        bundle.index.entries[1].path = "user.txt".into();
+        assert!(apply(bundle, Some(&previous)).is_err());
+        assert_eq!(fs::read(&extra).unwrap(), b"user");
+        assert!(target.join("old.dll").is_file());
+        assert!(first.0.registration(UNINSTALL_KEY).is_ok());
+
+        bundle.index.entries[1].path = "new.dll".into();
+        let updated = apply(bundle, Some(&previous)).unwrap();
+        assert_eq!(updated.id, first.0.id);
+        assert!(target.join("new.dll").is_file());
+        assert!(!target.join("old.dll").exists());
+        assert_eq!(fs::read(&extra).unwrap(), b"user");
+    }
+
+    #[test]
+    fn nsis_replacement_rolls_back_locked_files_and_registration_failure() {
+        let test = TestDirectory::new();
+        let fixture = TestBundle::new();
+        let root = test.0.join(APP_FOLDER);
+        fs::create_dir(&root).unwrap();
+        let old = root.join("uninst.exe");
+        let data = root.join(PAYLOAD_FILE);
+        let user = root.join("keep.txt");
+        fs::write(&old, b"uninstaller").unwrap();
+        fs::write(&data, b"old").unwrap();
+        fs::write(&user, b"user").unwrap();
+        let previous = Previous {
+            root: root.clone(),
+            source: Source::Nsis("uninst.exe".into()),
+            scope: Default::default(),
+        };
+        for attempt in 0..3 {
+            let mut changes = Changes::default();
+            let control = Control::default();
+            let (stage, package) = stage_package(
+                &root,
+                &control,
+                &mut changes,
+                &fixture.image,
+                &fixture.bundle,
+                Some(&previous),
+            )
+            .unwrap();
+            let _locked = (attempt == 0).then(|| {
+                OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&data)
+                    .unwrap()
+            });
+            let result = replace(&stage, &package, &previous, &mut changes, &control, |_| {
+                assert_ne!(attempt, 0);
+                if attempt == 1 {
+                    Err("registry".into())
+                } else {
+                    Ok(())
+                }
+            });
+            drop(_locked);
+            if result.is_ok() {
+                changes.discard_stage(&stage);
+            }
+            assert_eq!(changes.finish(result).is_ok(), attempt == 2);
+            assert!(!stage.exists());
+            assert_eq!(fs::read(&user).unwrap(), b"user");
+            if attempt < 2 {
+                assert_eq!(fs::read(&old).unwrap(), b"uninstaller");
+                assert_eq!(fs::read(&data).unwrap(), b"old");
+                assert!(!package.executable().exists());
+            }
+        }
+        assert!(!old.exists());
+        assert_eq!(fs::read(data).unwrap(), PAYLOAD);
+        assert!(Package::read(&root).is_ok());
     }
 
     #[test]
@@ -641,6 +1203,7 @@ mod tests {
             &mut changes,
             &fixture.image,
             &fixture.bundle,
+            None,
         )
         .unwrap();
         assert!(stage.join(PAYLOAD_FILE).is_file());
@@ -666,6 +1229,7 @@ mod tests {
             &mut changes,
             &fixture.image,
             &fixture.bundle,
+            None,
         )
         .unwrap();
         let destination = test.0.join(APP_FOLDER);
@@ -716,6 +1280,7 @@ mod tests {
             &Control::default(),
             &fixture.image,
             &fixture.bundle,
+            None,
             |_| Err("卸载登记不可写".to_owned()),
         );
         assert!(matches!(result, Err(InstallError::Failed(_))));

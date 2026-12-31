@@ -42,12 +42,8 @@ impl Language {
         }
         if product.is_some() {
             for (key, bundled_key) in [
-                ("page.welcome_detail", "bundle.welcome_detail"),
                 ("page.installing_detail", "bundle.installing_detail"),
-                ("page.success_detail", "bundle.success_detail"),
                 ("uninstall.confirm", "bundle.uninstall_confirm"),
-                ("uninstall.scope", "bundle.uninstall_scope"),
-                ("uninstall.running_detail", "bundle.uninstall_running"),
             ] {
                 if let Some(text) = overrides
                     .get(bundled_key)
@@ -366,12 +362,23 @@ mod tests {
     }
 
     #[test]
+    fn application_display_name_uses_the_bundled_product_in_both_languages() {
+        for (tag, product) in [("zh-cn", "示例应用 Dev"), ("en-us", "Example Chat")] {
+            let overrides =
+                BTreeMap::from([("app.display_name".to_owned(), "InstallRs".to_owned())]);
+            let language = Language::from_catalog(tag, overrides, Some(product));
+            assert_eq!(language.messages["app.display_name"].text, product);
+        }
+    }
+
+    #[test]
     fn snapshot_keeps_configured_translations_and_fills_missing_messages() {
-        let saved = "\u{feff}language=fr-FR\npage.welcome=Bienvenue\nbutton.install=\n";
+        let saved = "\u{feff}language=fr-FR\npage.welcome=Bienvenue\nbutton.finish=Terminer\nbutton.install=\n";
         let language = Language::from_snapshot(saved);
         let restored = Language::from_snapshot(&language.snapshot());
         assert_eq!(restored.tag, "fr-fr");
-        assert_eq!(restored.messages["page.welcome"].text, "Bienvenue");
+        assert_eq!(restored.messages["button.finish"].text, "Terminer");
+        assert!(!restored.messages.contains_key("page.welcome"));
         assert_eq!(restored.messages["button.install"].text, "开始安装");
     }
 

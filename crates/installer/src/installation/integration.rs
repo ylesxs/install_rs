@@ -16,14 +16,17 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Registry as reg;
 use windows::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_Startup, IShellLinkW, SLGP_RAWPATH, ShellLink,
+    FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_Startup, IShellLinkW, SLGP_RAWPATH, ShellLink,
 };
 use windows::core::{Interface, PCWSTR, w};
 
 use crate::i18n::{self, format_text, tr};
 use crate::installation::directory::{Apartment, known_folder, wide_path};
 use crate::installation::receipt::Receipt;
+use crate::installation::upgrade::Scope;
 use crate::ui::wizard::{CompletionOption, CompletionOptions};
+
+mod relocate;
 
 pub(crate) const PACKAGE_ID: &str = MARKER;
 pub(crate) const REMOVE_ARGUMENT: &str = "--uninstall";
@@ -139,26 +142,7 @@ impl Package {
             return Err(tr("registry.already_registered").to_owned());
         }
 
-        let command = self.uninstall_command();
-        let settings = &self.receipt.settings;
-        let version = settings
-            .product_version
-            .as_deref()
-            .unwrap_or(env!("CARGO_PKG_VERSION"));
-        let result = (|| {
-            key.set(w!("DisplayName"), OsStr::new(&settings.product_name))?;
-            key.set(w!("DisplayVersion"), OsStr::new(version))?;
-            key.set(w!("InstallLocation"), shell_path(&self.root).as_os_str())?;
-            key.set(w!("UninstallString"), &command)?;
-            key.set(w!("InstallRsReceipt"), OsStr::new("1"))?;
-            if settings.app_guid.is_some() {
-                key.set(w!("InstallRsId"), OsStr::new(&self.id))?;
-            }
-            if let Some(publisher) = &settings.product_publisher {
-                key.set(w!("Publisher"), OsStr::new(publisher))?;
-            }
-            Ok(())
-        })();
+        let result = self.write_registration(&key, false);
         drop(key);
         if let Err(error) = result {
             return match self.unregister_at(parent) {
@@ -169,10 +153,53 @@ impl Package {
         Ok(())
     }
 
+    pub(super) fn write_registration(
+        &self,
+        key: &Registration,
+        migrating: bool,
+    ) -> IntegrationResult {
+        let settings = &self.receipt.settings;
+        let version = settings
+            .product_version
+            .as_deref()
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
+        let mut values = vec![
+            (
+                w!("DisplayName"),
+                Some(OsString::from(&settings.product_name)),
+            ),
+            (w!("DisplayVersion"), Some(OsString::from(version))),
+            (
+                w!("InstallLocation"),
+                Some(shell_path(&self.root).into_os_string()),
+            ),
+            (w!("UninstallString"), Some(self.uninstall_command())),
+            (w!("InstallRsReceipt"), Some(OsString::from("1"))),
+        ];
+        if settings.app_guid.is_some() {
+            values.push((w!("InstallRsId"), Some(OsString::from(&self.id))));
+        }
+        if let Some(publisher) = &settings.product_publisher {
+            values.push((w!("Publisher"), Some(OsString::from(publisher))));
+        }
+        if settings.upgrade_electron {
+            if migrating {
+                values.push((w!("InstallRsFromNsis"), Some(OsString::from("1"))));
+            }
+            values.push((w!("QuietUninstallString"), None));
+            values.push((
+                w!("DisplayIcon"),
+                Some(shell_path(&self.executable()).into_os_string()),
+            ));
+        }
+        key.update(values)
+    }
+
     pub(crate) fn unregister_at(&self, parent: &str) -> IntegrationResult {
         let subkey = wide_path(Path::new(&self.key_path(parent)));
         // SAFETY: The name is a NUL-terminated key specific to this installation.
-        unsafe { reg::RegDeleteKeyW(reg::HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr())) }
+        let scope = self.receipt.scope;
+        unsafe { reg::RegDeleteKeyExW(scope.hive(), PCWSTR(subkey.as_ptr()), scope.view().0, None) }
             .ok()
             .map_err(|error| i18n::error("registry.remove", error))
     }
@@ -190,21 +217,8 @@ impl Package {
     }
 
     pub(crate) fn registration(&self, parent: &str) -> IntegrationResult<Registration> {
-        let subkey = wide_path(Path::new(&self.key_path(parent)));
-        let mut result = reg::HKEY::default();
-        // SAFETY: The name is NUL-terminated and the output is writable.
-        unsafe {
-            reg::RegOpenKeyExW(
-                reg::HKEY_CURRENT_USER,
-                PCWSTR(subkey.as_ptr()),
-                None,
-                reg::KEY_READ | reg::KEY_WRITE,
-                &mut result,
-            )
-        }
-        .ok()
-        .map_err(|error| i18n::error("registry.open", error))?;
-        let key = Registration(result);
+        let key = Registration::open(self.receipt.scope, &self.key_path(parent), true)?
+            .ok_or_else(|| tr("registry.open").to_owned())?;
         let location = shell_path(&self.root);
         if key.get(w!("InstallLocation"))?.as_deref() != Some(location.as_os_str()) {
             return Err(tr("registry.location_mismatch").to_owned());
@@ -224,11 +238,49 @@ impl Package {
         Ok(key)
     }
 
+    pub(crate) fn saved_choices(&self) -> IntegrationResult<CompletionOptions> {
+        let key = self.registration(UNINSTALL_KEY)?;
+        let selected =
+            |choice: LinkChoice| -> IntegrationResult<bool> {
+                if let Some(path) = key.get(choice.value())?
+                    && Path::new(&path).is_file()
+                    && self.owns_link(Path::new(&path))?
+                {
+                    return Ok(true);
+                }
+                Ok(key.migrated_nsis()?
+                    && super::upgrade::legacy_choice(self, choice.option(), false)?)
+            };
+        Ok(CompletionOptions {
+            shortcut: selected(LinkChoice::Desktop)?,
+            startup: selected(LinkChoice::Startup)?,
+        })
+    }
+
     pub(crate) fn apply_choices(&self, choices: CompletionOptions) -> IntegrationResult {
         let _lock = self.lock()?;
         let key = self.registration(UNINSTALL_KEY)?;
+        // Fresh per-user Electron installs need a Start entry even without a desktop link.
+        // Migrated NSIS installs already have their own Start menu layout.
+        if self.receipt.settings.upgrade_electron && !key.migrated_nsis()? {
+            let path = self.menu_link()?;
+            if path
+                .symlink_metadata()
+                .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+            {
+                self.write_link(&path)?;
+            }
+        }
         for choice in LinkChoice::ALL {
-            self.sync_link(&key, choice, choices.selected(choice.option()), || {
+            let enabled = choices.selected(choice.option());
+            if self.receipt.settings.upgrade_electron
+                && key.migrated_nsis()?
+                && super::upgrade::legacy_choice(self, choice.option(), !enabled)?
+                && enabled
+            {
+                continue;
+            }
+            self.sync_link(&key, choice, enabled, || {
                 let id = match choice {
                     LinkChoice::Desktop => &FOLDERID_Desktop,
                     LinkChoice::Startup => &FOLDERID_Startup,
@@ -279,6 +331,21 @@ impl Package {
     }
 
     pub(crate) fn remove_links(&self, key: &Registration) -> IntegrationResult {
+        if self.receipt.settings.upgrade_electron && key.migrated_nsis()? {
+            for choice in LinkChoice::ALL {
+                super::upgrade::legacy_choice(self, choice.option(), true)?;
+            }
+            super::upgrade::legacy_menu(self, true)?;
+            super::upgrade::clear_legacy_location(self)?;
+        } else if self.receipt.settings.upgrade_electron {
+            let path = self.menu_link()?;
+            if path.symlink_metadata().is_ok_and(|meta| {
+                meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+            }) && self.owns_link(&path).unwrap_or(false)
+            {
+                fs::remove_file(&path).map_err(|error| i18n::error("link.remove", error))?;
+            }
+        }
         for choice in LinkChoice::ALL {
             let path = key.get(choice.value())?.map(PathBuf::from);
             self.remove_link(key, choice, path)?;
@@ -314,6 +381,12 @@ impl Package {
         key.delete(choice.value())
     }
 
+    fn menu_link(&self) -> IntegrationResult<PathBuf> {
+        known_folder(&FOLDERID_Programs)
+            .map(|folder| folder.join(format!("{}.lnk", self.receipt.settings.product_name)))
+            .map_err(|error| i18n::error("link.find_user_folder", error))
+    }
+
     fn link_filename(&self) -> String {
         format!(
             "{} ({}).lnk",
@@ -327,6 +400,10 @@ impl Package {
     }
 
     fn write_link(&self, path: &Path) -> IntegrationResult {
+        self.write_link_to(path, &self.executable(), LAUNCH_ARGUMENT)
+    }
+
+    fn write_link_to(&self, path: &Path, executable: &Path, args: &str) -> IntegrationResult {
         let _apartment =
             Apartment::enter().map_err(|error| i18n::error("link.initialize", error))?;
         let parent = path.parent().ok_or_else(|| tr("link.find_directory"))?;
@@ -334,10 +411,10 @@ impl Package {
         fs::create_dir(&stage).map_err(|error| i18n::error("link.create_temp", error))?;
         let source = stage.join("shortcut.lnk");
         let result = (|| {
-            let target = wide_path(&shell_path(&self.executable()));
+            let target = wide_path(&shell_path(executable));
             let work = wide_path(&shell_path(&self.root));
             let description = wide_path(Path::new(&self.link_description()));
-            let arguments = wide_path(Path::new(LAUNCH_ARGUMENT));
+            let arguments = wide_path(Path::new(args));
             let staged_link = wide_path(&source);
             let final_link = wide_path(path);
             // SAFETY: COM is initialized on this thread and all strings outlive the calls.
@@ -360,6 +437,20 @@ impl Package {
     }
 
     fn owns_link(&self, path: &Path) -> IntegrationResult<bool> {
+        Self::link_matches(
+            path,
+            &self.executable(),
+            Some(&self.link_description()),
+            LAUNCH_ARGUMENT,
+        )
+    }
+
+    pub(super) fn link_matches(
+        path: &Path,
+        expected: &Path,
+        label: Option<&str>,
+        args: &str,
+    ) -> IntegrationResult<bool> {
         let _apartment =
             Apartment::enter().map_err(|error| i18n::error("link.initialize", error))?;
         let file = wide_path(path);
@@ -379,9 +470,9 @@ impl Package {
         };
         result.map_err(|error| i18n::error("link.read_saved", error))?;
         Ok(
-            wide_string(&target) == shell_path(&self.executable()).as_os_str()
-                && wide_string(&description) == OsStr::new(&self.link_description())
-                && wide_string(&arguments) == OsStr::new(LAUNCH_ARGUMENT),
+            wide_string(&target).eq_ignore_ascii_case(shell_path(expected).as_os_str())
+                && label.is_none_or(|label| wide_string(&description) == OsStr::new(label))
+                && wide_string(&arguments) == OsStr::new(args),
         )
     }
 }
@@ -389,7 +480,64 @@ impl Package {
 pub(crate) struct Registration(reg::HKEY);
 
 impl Registration {
-    fn set(&self, name: PCWSTR, value: &OsStr) -> IntegrationResult {
+    fn migrated_nsis(&self) -> IntegrationResult<bool> {
+        Ok(self.get(w!("InstallRsFromNsis"))?.as_deref() == Some(OsStr::new("1")))
+    }
+
+    pub(super) fn open(
+        scope: Scope,
+        path: &str,
+        writable: bool,
+    ) -> IntegrationResult<Option<Self>> {
+        let subkey = wide_path(Path::new(path));
+        let mut handle = reg::HKEY::default();
+        let mut access = reg::KEY_QUERY_VALUE | scope.view();
+        if writable {
+            access |= reg::KEY_SET_VALUE;
+        }
+        // SAFETY: The key name is terminated and the output handle is writable.
+        let status = unsafe {
+            reg::RegOpenKeyExW(
+                scope.hive(),
+                PCWSTR(subkey.as_ptr()),
+                None,
+                access,
+                &mut handle,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        status
+            .ok()
+            .map_err(|error| i18n::error("registry.open", error))?;
+        Ok(Some(Self(handle)))
+    }
+
+    // Snapshot the affected string values before changing an existing uninstall entry.
+    fn update(&self, values: Vec<(PCWSTR, Option<OsString>)>) -> IntegrationResult {
+        let mut saved = Vec::new();
+        for (name, _) in &values {
+            saved.push((*name, self.get(*name)?));
+        }
+        let write = |(name, value): (PCWSTR, Option<OsString>)| match value {
+            Some(value) => self.set(name, &value),
+            None => self.delete(name),
+        };
+        for (index, value) in values.into_iter().enumerate() {
+            if let Err(mut error) = write(value) {
+                for original in saved.into_iter().take(index).rev() {
+                    if let Err(restore) = write(original) {
+                        error.push_str(&format!("\n{restore}"));
+                    }
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn set(&self, name: PCWSTR, value: &OsStr) -> IntegrationResult {
         let value = wide_path(Path::new(value));
         // SAFETY: The name and the terminated UTF-16 value remain valid for this call.
         unsafe {
@@ -406,7 +554,7 @@ impl Registration {
         .map_err(|error| i18n::error("registry.save_record", error))
     }
 
-    fn get(&self, name: PCWSTR) -> IntegrationResult<Option<OsString>> {
+    pub(super) fn get(&self, name: PCWSTR) -> IntegrationResult<Option<OsString>> {
         let mut size = 0;
         // SAFETY: The open key and value name are valid and size is writable.
         let status = unsafe {
@@ -444,7 +592,7 @@ impl Registration {
         Ok(Some(wide_string(&value)))
     }
 
-    fn delete(&self, name: PCWSTR) -> IntegrationResult {
+    pub(super) fn delete(&self, name: PCWSTR) -> IntegrationResult {
         // SAFETY: The handle and name are valid for this call.
         let status = unsafe { reg::RegDeleteValueW(self.0, name) };
         if status == ERROR_FILE_NOT_FOUND {
@@ -595,7 +743,15 @@ mod tests {
             .join("安装 目录 & 程序")
             .join(&settings.install_folder);
         fs::create_dir_all(root.join("资源")).unwrap();
-        let package = Package::new(root, Receipt { index, settings }).unwrap();
+        let package = Package::new(
+            root,
+            Receipt {
+                index,
+                settings,
+                scope: Scope::User,
+            },
+        )
+        .unwrap();
         fs::write(package.root.join(PACKAGE_ID), &package.id).unwrap();
         fs::write(package.executable(), b"launcher").unwrap();
         fs::write(package.root.join("app.exe"), b"application").unwrap();

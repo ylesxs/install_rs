@@ -5,8 +5,26 @@ use std::path::{Path, PathBuf};
 
 mod storage;
 
-const MAGIC: &[u8; 16] = b"InstallRsBundle2";
+const ZLIB_MAGIC: &[u8; 16] = b"InstallRsBundle2";
+const ZSTD_MAGIC: &[u8; 16] = b"InstallRsBundle3";
 const FOOTER_SIZE: u64 = 32;
+
+/// The footer selects the codec for entries smaller than their source.
+/// Entries stored verbatim and installation receipts use the same layout in both versions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compression {
+    Zlib,
+    Zstd,
+}
+
+impl Compression {
+    fn magic(self) -> &'static [u8; 16] {
+        match self {
+            Self::Zlib => ZLIB_MAGIC,
+            Self::Zstd => ZSTD_MAGIC,
+        }
+    }
+}
 
 pub const UNINSTALLER_EXE: &str = "Uinstall.exe";
 pub const MARKER: &str = "InstallRs.id";
@@ -32,8 +50,13 @@ impl Entry {
         }
     }
 
-    pub fn write_data(&mut self, source: &mut File, output: &mut File) -> io::Result<()> {
-        self.stored_length = storage::write(source, output, self.length)?;
+    pub fn write_data(
+        &mut self,
+        source: &mut File,
+        output: &mut File,
+        compression: Compression,
+    ) -> io::Result<()> {
+        self.stored_length = storage::write(source, output, self.length, compression)?;
         Ok(())
     }
 }
@@ -153,15 +176,18 @@ impl Index {
 
 #[derive(Clone)]
 pub struct Settings {
+    pub compression: Compression,
     pub product_name: String,
     pub app_name: Option<String>,
     pub app_guid: Option<String>,
+    pub upgrade_electron: bool,
     pub install_folder: String,
     pub default_install_path: Option<String>,
     pub product_version: Option<String>,
     pub product_publisher: Option<String>,
     pub payload_dir: Option<String>,
     pub app_exe: Option<String>,
+    pub launch_on_finish: bool,
     infer_app_exe: bool,
 }
 
@@ -170,6 +196,11 @@ impl Settings {
         let entries: BTreeMap<_, _> = config_entries(config).collect();
         let value = |key: &str| entries.get(key).copied().filter(|value| !value.is_empty());
         let product_name = value("product_name").unwrap_or("InstallRs App").to_owned();
+        let compression = match value("compression") {
+            None | Some("zlib") => Compression::Zlib,
+            Some("zstd") => Compression::Zstd,
+            Some(_) => return Err(invalid("compression must be zlib or zstd")),
+        };
         let app_guid = value("app_guid");
         if let Some(key) = app_guid
             && (key.contains(|character: char| character.is_control() || "\\/".contains(character))
@@ -211,8 +242,31 @@ impl Settings {
             .filter(|path| !path.is_empty())
             .map(relative_path)
             .transpose()?;
+        let launch_on_finish = value("launch_on_finish")
+            .unwrap_or("false")
+            .parse()
+            .map_err(|_| invalid("launch_on_finish must be true or false"))?;
+        let upgrade_electron = match value("upgrade") {
+            None => false,
+            Some("electron-nsis") => {
+                if !valid_component(&product_name)
+                    || app_guid.is_none()
+                    || app_exe.as_deref().is_none_or(|name| {
+                        name.contains('/') || !name.to_ascii_lowercase().ends_with(".exe")
+                    })
+                {
+                    return Err(invalid(
+                        "upgrade=electron-nsis requires a valid product folder name, app_guid and a root app_exe",
+                    ));
+                }
+                true
+            }
+            Some(_) => return Err(invalid("unsupported upgrade mode")),
+        };
         Ok(Self {
+            compression,
             product_name,
+            upgrade_electron,
             app_name: value("app_name").map(str::to_owned),
             app_guid: app_guid.map(str::to_owned),
             install_folder,
@@ -221,6 +275,7 @@ impl Settings {
             product_publisher: value("product_publisher").map(str::to_owned),
             payload_dir,
             app_exe,
+            launch_on_finish,
             infer_app_exe: executable.is_none(),
         })
     }
@@ -258,6 +313,17 @@ impl Settings {
         } else if self.infer_app_exe {
             self.app_exe = find_executable(&format!("{}.exe", self.product_name));
         }
+        if self.launch_on_finish
+            && self.app_exe.as_deref().is_none_or(|exe| {
+                !Path::new(exe)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            })
+        {
+            return Err(invalid(
+                "launch_on_finish=true requires an .exe entry in the payload (set app_exe)",
+            ));
+        }
         Ok(())
     }
 
@@ -292,7 +358,7 @@ impl Bundle {
         let mut fields = bytes.as_slice();
         let engine_len = u64::from_le_bytes(read_array(&mut fields)?);
         let index_len = u64::from_le_bytes(read_array(&mut fields)?);
-        if fields != MAGIC {
+        if fields != ZLIB_MAGIC && fields != ZSTD_MAGIC {
             return Ok(None);
         }
         let offset = footer
@@ -307,6 +373,11 @@ impl Bundle {
             IndexLayout::Packed,
         )?;
         let mut settings = Settings::parse(&index.config)?;
+        if fields != settings.compression.magic() {
+            return Err(invalid(
+                "bundle version does not match its compression setting",
+            ));
+        }
         settings.check(&index)?;
         Ok(Some(Self {
             index,
@@ -337,20 +408,26 @@ impl Bundle {
         entry: &Entry,
     ) -> io::Result<impl Read + use<'a>> {
         source.seek(SeekFrom::Start(entry.offset))?;
-        Ok(storage::Reader::new(
+        storage::Reader::new(
             source,
             entry.stored_length,
             entry.length,
-        ))
+            self.settings.compression,
+        )
     }
 }
 
-pub fn write_footer(mut output: impl Write, engine_len: u64, index: &Index) -> io::Result<()> {
+pub fn write_footer(
+    mut output: impl Write,
+    engine_len: u64,
+    index: &Index,
+    compression: Compression,
+) -> io::Result<()> {
     let index = index.encode_with_layout(IndexLayout::Packed)?;
     output.write_all(&index)?;
     output.write_all(&engine_len.to_le_bytes())?;
     output.write_all(&(index.len() as u64).to_le_bytes())?;
-    output.write_all(MAGIC)
+    output.write_all(compression.magic())
 }
 
 fn read_bytes(mut source: impl Read, length: u64) -> io::Result<Vec<u8>> {
@@ -481,6 +558,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_unknown_compression_instead_of_silently_using_the_default() {
+        assert_eq!(Settings::parse("").unwrap().compression, Compression::Zlib);
+        assert_eq!(
+            Settings::parse("compression=zstd").unwrap().compression,
+            Compression::Zstd
+        );
+        assert_eq!(
+            Settings::parse("compression=zlib").unwrap().compression,
+            Compression::Zlib
+        );
+        assert!(Settings::parse("compression=invalid").is_err());
+    }
+
+    #[test]
+    fn electron_migration_requires_an_explicit_identity_and_entry_point() {
+        assert!(Settings::parse("upgrade=electron-nsis\napp_exe=Chat.exe").is_err());
+        assert!(Settings::parse("upgrade=electron-nsis\napp_guid=demo").is_err());
+        assert!(Settings::parse("upgrade=unknown").is_err());
+    }
+
+    #[test]
     fn product_settings_use_documented_keys() {
         let settings = Settings::parse(
             "product_name=Example App\napp_name=Example Installer\n\
@@ -521,6 +619,41 @@ mod tests {
             entries: vec![Entry::new("UINSTALL.EXE".to_owned(), false, 0)],
         };
         assert!(settings.check(&index).is_err());
+    }
+
+    #[test]
+    fn launch_on_finish_requires_an_application_and_defaults_to_off() {
+        let index = Index {
+            config: String::new(),
+            entries: vec![
+                Entry::new("Example App.EXE".to_owned(), false, 0),
+                Entry::new("bin/应用.exe".to_owned(), false, 0),
+                Entry::new("notes.txt".to_owned(), false, 0),
+            ],
+        };
+        for config in ["", "launch_on_finish=false"] {
+            let mut settings = Settings::parse(config).unwrap();
+            settings.check(&index).unwrap();
+            assert!(!settings.launch_on_finish);
+        }
+        for (config, expected) in [
+            ("product_name=Example App", "Example App.EXE"),
+            (r"app_exe=bin\应用.exe", "bin/应用.exe"),
+        ] {
+            let mut settings =
+                Settings::parse(&format!("{config}\nlaunch_on_finish=true")).unwrap();
+            settings.check(&index).unwrap();
+            assert!(settings.launch_on_finish);
+            assert_eq!(settings.app_exe.as_deref(), Some(expected));
+        }
+        for config in ["", "app_exe=", "app_exe=notes.txt", "app_exe=missing.exe"] {
+            assert!(
+                Settings::parse(&format!("{config}\nlaunch_on_finish=true"))
+                    .and_then(|mut settings| settings.check(&index))
+                    .is_err()
+            );
+        }
+        assert!(Settings::parse("launch_on_finish=maybe").is_err());
     }
 
     #[test]

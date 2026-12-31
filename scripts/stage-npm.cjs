@@ -7,9 +7,8 @@ const executable = join(root, 'target', 'distribution', 'install-rs-pack.exe');
 
 try {
   copyFileSync(executable, join(packageDirectory, 'bin', 'install-rs-pack.exe'));
-  for (const file of ['LICENSE', 'package.conf.example']) {
-    copyFileSync(join(root, file), join(packageDirectory, file));
-  }
+  copyFileSync(join(root, 'target', 'distribution', 'LICENSE'), join(packageDirectory, 'LICENSE'));
+  copyFileSync(join(root, 'package.conf.example'), join(packageDirectory, 'package.conf.example'));
 } catch (error) {
   console.error(`Unable to stage install-rs-pack: ${error.message}`);
   if (error.code === 'ENOENT' && error.path === executable) {

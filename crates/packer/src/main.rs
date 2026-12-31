@@ -180,10 +180,10 @@ fn pack(args: &Arguments) -> io::Result<PathBuf> {
     for (entry, path) in files {
         let mut source = File::open(&path).map_err(|error| at(&path, error))?;
         index.entries[entry]
-            .write_data(&mut source, &mut writer)
+            .write_data(&mut source, &mut writer, settings.compression)
             .map_err(|error| at(&path, error))?;
     }
-    write_footer(&mut writer, engine_len, &index)?;
+    write_footer(&mut writer, engine_len, &index, settings.compression)?;
     writer.sync_all()?;
     drop(writer);
     publish(&stage.0, &output).map_err(|error| at(&output, error))?;

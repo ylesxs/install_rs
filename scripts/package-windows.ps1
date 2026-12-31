@@ -38,7 +38,9 @@ try {
     $filename = "InstallRs-$version-windows-$Architecture.exe"
 
     $null = New-Item -ItemType Directory -Force -Path $resources, $distribution
-    Copy-Item -LiteralPath (Join-Path $project 'LICENSE') -Destination $resources -Force
+    $license = [IO.File]::ReadAllText((Join-Path $project 'LICENSE')) + [Environment]::NewLine +
+        [IO.File]::ReadAllText((Join-Path $project 'assets\zstd-licenses.txt'))
+    [IO.File]::WriteAllText((Join-Path $resources 'LICENSE'), $license, [Text.UTF8Encoding]::new($false))
     $manifest = @"
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
@@ -116,9 +118,8 @@ END
         Copy-Item -LiteralPath $compiled -Destination $compiledResource
     }
     $buildArgs = @(
-        'rustc', '--locked', '--release', '--package', 'install-rs', '--bin', 'install-rs',
-        '--target', $rustTarget, '--target-dir', $build, '--',
-        '-C', 'target-feature=+crt-static'
+        'build', '--config', 'scripts/windows-release.toml', '--locked', '--release',
+        '--package', 'install-rs', '--bin', 'install-rs', '--target', $rustTarget, '--target-dir', $build
     )
     $previousResource = [Environment]::GetEnvironmentVariable('INSTALL_RS_RELEASE_RESOURCE', 'Process')
     try {
@@ -139,7 +140,7 @@ END
     Copy-Item -LiteralPath $built.FullName -Destination $output -Force
     $hash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText("$output.sha256", "$hash  $filename" + [Environment]::NewLine, [Text.Encoding]::ASCII)
-    Copy-Item -LiteralPath (Join-Path $project 'LICENSE') -Destination $distribution -Force
+    Copy-Item -LiteralPath (Join-Path $resources 'LICENSE') -Destination $distribution -Force
     Get-Item -LiteralPath $output, "$output.sha256"
 } finally {
     Pop-Location

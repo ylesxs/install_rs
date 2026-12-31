@@ -64,7 +64,11 @@ impl Button {
             Self::CaptionClose => Some("caption.close"),
             Self::Primary => wizard.text().primary,
             Self::Secondary => wizard.text().secondary,
-            Self::Browse if wizard.shows_directory() => Some("button.browse"),
+            Self::Browse if wizard.shows_directory() => Some(if wizard.upgrading {
+                "upgrade.change_folder"
+            } else {
+                "button.browse"
+            }),
             Self::CreateShortcut
                 if wizard.flow == Flow::Install
                     && wizard.page == Page::Result(Outcome::Success) =>
@@ -125,14 +129,18 @@ impl Wizard {
         let (title, detail, primary, secondary) = match (self.flow, self.page) {
             (_, Page::Loading) => ("page.loading", None, None, None),
             (Flow::Install, Page::Ready) => (
-                "page.welcome",
-                Some("page.welcome_detail"),
-                Some("button.install"),
+                "app.display_name",
+                None,
+                Some(if self.upgrading {
+                    "upgrade.button"
+                } else {
+                    "button.install"
+                }),
                 None,
             ),
             (Flow::Uninstall, Page::Ready) => (
                 "uninstall.confirm",
-                Some("uninstall.scope"),
+                None,
                 Some("button.uninstall"),
                 Some("button.cancel"),
             ),
@@ -142,27 +150,31 @@ impl Wizard {
                 None,
                 None,
             ),
+            (Flow::Install, Page::Progress(_)) if self.upgrading => (
+                "upgrade.running",
+                Some("upgrade.running_detail"),
+                None,
+                None,
+            ),
             (Flow::Install, Page::Progress(_)) => (
                 "page.installing",
                 Some("page.installing_detail"),
                 None,
                 None,
             ),
-            (Flow::Uninstall, Page::Progress(_)) => (
-                "uninstall.running",
-                Some("uninstall.running_detail"),
-                None,
-                None,
-            ),
-            (Flow::Install, Page::Result(Outcome::Success)) => (
-                "page.success",
-                Some("page.success_detail"),
-                Some("button.finish"),
-                None,
-            ),
+            (Flow::Uninstall, Page::Progress(_)) => ("uninstall.running", None, None, None),
+            (Flow::Install, Page::Result(Outcome::Success)) => {
+                ("app.display_name", None, Some("button.finish"), None)
+            }
             (Flow::Uninstall, Page::Result(Outcome::Success)) => {
                 ("uninstall.done", None, Some("button.finish"), None)
             }
+            (Flow::Install, Page::Result(Outcome::Failure)) if self.upgrading => (
+                "upgrade.failed",
+                None,
+                Some("upgrade.retry"),
+                Some("button.close"),
+            ),
             (Flow::Install, Page::Result(Outcome::Failure)) => (
                 "page.failed",
                 Some("page.failed_detail"),
@@ -178,7 +190,11 @@ impl Wizard {
             (_, Page::Result(Outcome::Cancelled)) => (
                 "page.cancelled",
                 Some("page.cancelled_detail"),
-                Some("button.back"),
+                Some(if self.upgrading {
+                    "upgrade.retry"
+                } else {
+                    "button.back"
+                }),
                 Some("button.close"),
             ),
         };
@@ -207,7 +223,6 @@ pub(crate) struct Content {
     pub(crate) image: RECT,
     pub(crate) title: RECT,
     pub(crate) detail: RECT,
-    pub(crate) location: Option<RECT>,
     pub(crate) centered: bool,
 }
 
@@ -241,34 +256,25 @@ impl Layout {
                 image: self.centered(360, 74, 216),
                 title: self.centered(516, 302, 40),
                 detail: RECT::default(),
-                location: None,
                 centered: true,
             },
-            (flow, Page::Progress(_)) => {
-                let (art_top, art_size, title_top) = if flow == Flow::Install {
-                    (99, 174, 132)
-                } else {
-                    (66, 162, 96)
-                };
-                Content {
-                    image: self.rect(380, art_top, art_size, art_size),
-                    title: self.rect(44, title_top, 310, 56),
-                    detail: self.rect(44, title_top + 56, 310, 42),
-                    location: None,
-                    centered: false,
-                }
-            }
+            (Flow::Install, Page::Progress(_)) => Content {
+                image: self.rect(380, 99, 174, 174),
+                title: self.rect(44, 132, 310, 56),
+                detail: self.rect(44, 188, 310, 42),
+                centered: false,
+            },
             (Flow::Uninstall, page) => {
-                let (title_top, detail_top, detail_height) = match page {
-                    Page::Ready => (74, 147, 44),
-                    Page::Result(Outcome::Success) => (114, 184, 66),
-                    _ => (74, 147, 103),
+                // Keep the illustration and heading anchored while removal runs.
+                let (title_top, detail) = match page {
+                    Page::Ready | Page::Progress(_) => (114, RECT::default()),
+                    Page::Result(Outcome::Failure) => (74, self.rect(226, 147, 332, 103)),
+                    _ => (114, self.rect(226, 184, 332, 66)),
                 };
                 Content {
                     image: self.rect(54, 77, 142, 142),
                     title: self.rect(226, title_top, 332, 68),
-                    detail: self.rect(226, detail_top, 332, detail_height),
-                    location: (page == Page::Ready).then(|| self.rect(226, 194, 332, 55)),
+                    detail,
                     centered: false,
                 }
             }
@@ -276,14 +282,12 @@ impl Layout {
                 image: self.centered(102, 54, 102),
                 title: self.centered(512, 160, 42),
                 detail: self.centered(512, 206, 114),
-                location: None,
                 centered: true,
             },
             _ => Content {
                 image: self.centered(108, 47, 108),
                 title: self.centered(516, 160, 40),
-                detail: self.centered(516, 202, 28),
-                location: None,
+                detail: RECT::default(),
                 centered: true,
             },
         }
@@ -334,7 +338,7 @@ impl Layout {
     }
 
     fn directory_row(self) -> RECT {
-        self.centered(512, 345, 36)
+        self.centered(512, 260, 36)
     }
 
     pub(crate) fn directory_frame(self) -> RECT {
@@ -391,7 +395,7 @@ impl Layout {
 
     fn action_button(self, button: Button) -> RECT {
         match (self.wizard.flow, self.wizard.page) {
-            (Flow::Install, Page::Ready) => return self.centered(208, 263, 40),
+            (Flow::Install, Page::Ready) => return self.centered(208, 348, 40),
             (Flow::Install, Page::Result(Outcome::Success)) => return self.centered(168, 326, 40),
             (Flow::Uninstall, Page::Result(Outcome::Success)) => {
                 return self.centered(144, 285, 40);
@@ -464,54 +468,127 @@ mod tests {
     }
 
     #[test]
-    fn installation_controls_fit_at_common_windows_scales() {
-        for dpi in [96, 120, 144, 192] {
-            let mut layout = layout(Flow::Install, dpi);
-            let directory = layout.directory_frame();
-            let edit = layout.directory_edit();
-            let browse = layout.button(Button::Browse);
-            assert!(directory.left < edit.left && edit.right < directory.right);
-            assert!(directory.top < edit.top && edit.bottom < directory.bottom);
-            assert!(directory.right < browse.left && browse.right < layout.client.right);
-            assert!(layout.button(Button::Primary).bottom < layout.directory_label().top);
+    fn install_and_update_show_only_the_product_name_on_ready_and_success() {
+        for (upgrading, browse, primary) in [
+            (false, "button.browse", "button.install"),
+            (true, "upgrade.change_folder", "upgrade.button"),
+        ] {
+            let mut wizard = Wizard::new(Flow::Install);
+            wizard.upgrading = upgrading;
+            wizard.page = Page::Loading;
+            wizard.loaded();
+            assert_eq!(Button::Browse.label_key(wizard), Some(browse));
+            assert_eq!(wizard.text().primary, Some(primary));
+            assert_eq!(wizard.text().title, wide("app.display_name"));
+            assert!(wizard.text().detail.is_none());
 
-            layout.wizard.page = Page::Progress(Progress {
-                timer: 1,
-                percent: 50,
-                cancelling: false,
-            });
-            let progress = layout.progress_track();
-            assert_eq!(layout.client.bottom - progress.bottom, layout.px(14));
-            assert_eq!(progress.left, layout.px(16));
-            assert!(layout.progress_label().bottom < progress.top);
-            assert!(layout.content().title.right < layout.content().image.left);
-
-            layout.wizard.page = Page::Result(Outcome::Success);
-            let finish = layout.button(Button::Primary);
-            let desktop = layout.button(Button::CreateShortcut);
-            let startup = layout.button(Button::StartWithWindows);
-            assert!(desktop.left > 0 && desktop.right < startup.left);
-            assert!(startup.right < layout.client.right && startup.bottom < finish.top);
-            assert!(finish.bottom < layout.client.bottom);
+            wizard.page = Page::Result(Outcome::Success);
+            assert_eq!(wizard.text().title, wide("app.display_name"));
+            assert!(wizard.text().detail.is_none());
+            assert_eq!(wizard.text().primary, Some("button.finish"));
+            assert!(Button::Browse.label(wizard).is_none());
+            assert!(Button::CreateShortcut.label(wizard).is_some());
+            assert!(Button::StartWithWindows.label(wizard).is_some());
         }
     }
 
     #[test]
-    fn uninstall_confirmation_keeps_the_location_and_choices_in_separate_areas() {
+    fn update_hides_directory_during_progress_and_offers_retry_after_failure() {
+        let mut wizard = Wizard::new(Flow::Install);
+        wizard.upgrading = true;
+        wizard.primary();
+        assert!(Button::Browse.label(wizard).is_none());
+        assert_eq!(wizard.text().primary, None);
+        for outcome in [Outcome::Failure, Outcome::Cancelled] {
+            wizard.page = Page::Result(outcome);
+            assert_eq!(wizard.text().primary, Some("upgrade.retry"));
+            assert!(Button::preferred(wizard) == Some(Button::Primary));
+        }
+    }
+
+    #[test]
+    fn install_and_update_controls_fit_at_common_windows_scales() {
         for dpi in [96, 120, 144, 192] {
-            let layout = layout(Flow::Uninstall, dpi);
+            for upgrading in [false, true] {
+                let mut layout = layout(Flow::Install, dpi);
+                layout.wizard.upgrading = upgrading;
+                let directory = layout.directory_frame();
+                let edit = layout.directory_edit();
+                let browse = layout.button(Button::Browse);
+                let start = layout.button(Button::Primary);
+                assert!(layout.content().image.bottom < layout.content().title.top);
+                assert!(layout.content().title.bottom < layout.directory_label().top);
+                assert!(layout.directory_label().bottom < directory.top);
+                assert!(directory.left < edit.left && edit.right < directory.right);
+                assert!(directory.top < edit.top && edit.bottom < directory.bottom);
+                assert!(directory.right < browse.left && browse.right < layout.client.right);
+                assert_eq!(
+                    (browse.top, browse.bottom),
+                    (directory.top, directory.bottom)
+                );
+                assert!(directory.bottom < start.top);
+                assert_eq!(layout.client.bottom - start.bottom, layout.px(32));
+                assert!((start.left + start.right - layout.client.right).abs() <= 1);
+
+                layout.wizard.page = Page::Progress(Progress {
+                    timer: 1,
+                    percent: 50,
+                    cancelling: false,
+                });
+                let progress = layout.progress_track();
+                assert_eq!(layout.client.bottom - progress.bottom, layout.px(14));
+                assert_eq!(progress.left, layout.px(16));
+                assert!(layout.progress_label().bottom < progress.top);
+                assert!(layout.content().title.right < layout.content().image.left);
+
+                layout.wizard.page = Page::Result(Outcome::Success);
+                let finish = layout.button(Button::Primary);
+                let desktop = layout.button(Button::CreateShortcut);
+                let startup = layout.button(Button::StartWithWindows);
+                assert!(layout.content().title.bottom < desktop.top);
+                assert!(desktop.left > 0 && desktop.right < startup.left);
+                assert!(startup.right < layout.client.right && startup.bottom < finish.top);
+                assert!(finish.bottom < layout.client.bottom);
+            }
+        }
+    }
+
+    #[test]
+    fn uninstall_keeps_the_image_and_heading_in_place_from_confirmation_to_success() {
+        for dpi in [96, 120, 144, 192] {
+            let mut layout = layout(Flow::Uninstall, dpi);
             let content = layout.content();
-            let location = content.location.unwrap();
+            assert_eq!(layout.wizard.text().title, wide("uninstall.confirm"));
+            assert!(layout.wizard.text().detail.is_none());
+            assert_eq!(content.detail, RECT::default());
             let remove = layout.button(Button::Primary);
             let cancel = layout.button(Button::Secondary);
             assert!(content.image.right < content.title.left);
-            assert!(location.bottom < layout.footer_top());
+            assert!(
+                (content.image.top + content.image.bottom
+                    - content.title.top
+                    - content.title.bottom)
+                    .abs()
+                    <= 2
+            );
             assert!(remove.top > layout.footer_top() && remove.right < cancel.left);
             assert!(cancel.right < layout.client.right && cancel.bottom < layout.client.bottom);
             assert!(matches!(
                 Button::preferred(layout.wizard),
                 Some(Button::Secondary)
             ));
+            layout.wizard.primary();
+            let running = layout.content();
+            assert_eq!(layout.wizard.text().title, wide("uninstall.running"));
+            assert!(layout.wizard.text().detail.is_none());
+            assert_eq!(running.detail, RECT::default());
+            assert_eq!(running.image, content.image);
+            assert_eq!(running.title, content.title);
+            assert!(running.title.bottom < layout.progress_label().top);
+            layout.wizard.page = Page::Result(Outcome::Success);
+            assert_eq!(layout.content().image, content.image);
+            assert_eq!(layout.content().title, content.title);
+            assert!(layout.content().detail.bottom < layout.button(Button::Primary).top);
         }
     }
 }

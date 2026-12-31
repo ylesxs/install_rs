@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind};
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -13,10 +13,18 @@ use std::time::{Duration, Instant};
 
 use install_rs_bundle::{Bundle, RECEIPT, UNINSTALLER_EXE};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+use windows::Win32::System::Com::{
+    CLSCTX_LOCAL_SERVER, CoCreateInstance, IDispatch, IServiceProvider,
+};
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::{
+    IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, IsUserAnAdmin,
+    SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellExecuteW,
+    ShellWindows,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{BSTR, HSTRING, Interface, PCWSTR, w};
 
 use crate::config::SetupConfig;
 use crate::i18n::{self, format_text, tr};
@@ -57,7 +65,7 @@ pub(crate) fn run_if_requested(image: &Path, bundle: Option<&Bundle>) -> Option<
             run_worker(image, Path::new(&root), &id)
         }
         Some(REMOVE_ARGUMENT) | None if installed => open_uninstaller(image),
-        Some(LAUNCH_ARGUMENT) if installed => open_application(image),
+        Some(LAUNCH_ARGUMENT) if installed => open_application(&installed_package(image)?),
         _ => Err(tr("maintenance.unknown_argument").to_owned()),
     })())
 }
@@ -70,18 +78,25 @@ fn installed_package(image: &Path) -> IntegrationResult<Package> {
     )
 }
 
-fn open_application(image: &Path) -> IntegrationResult {
-    let package = installed_package(image)?;
-    let destination = package
-        .receipt
-        .settings
-        .app_exe
-        .as_deref()
-        .map_or_else(|| package.root.clone(), |exe| package.root.join(exe));
-    let target = wide_path(&shell_path(&destination));
-    let working = wide_path(&shell_path(destination.parent().unwrap_or(&package.root)));
+pub(crate) fn open_application(package: &Package) -> IntegrationResult {
+    let destination = match package.receipt.settings.app_exe.as_deref() {
+        Some(exe) => owned_path(&package.root, exe)?
+            .filter(|path| super::upgrade::regular(path, false))
+            .ok_or_else(|| tr("maintenance.invalid_entry").to_owned())?,
+        None => package.root.clone(),
+    };
+    let destination = shell_path(&destination);
+    let working = destination.parent().unwrap_or(&destination);
     let _apartment =
         Apartment::enter().map_err(|error| i18n::error("maintenance.init_open", error))?;
+    // SAFETY: IsUserAnAdmin checks the current process token. An elevated setup
+    // asks the desktop shell to open the app in the interactive user's context.
+    if unsafe { IsUserAnAdmin().as_bool() } {
+        return open_from_desktop(&destination, working)
+            .map_err(|error| i18n::error("maintenance.desktop_launch", error));
+    }
+    let target = wide_path(&destination);
+    let working = wide_path(working);
     // SAFETY: The file path buffer is NUL-terminated and kept alive during the Shell call.
     let opened = unsafe {
         ShellExecuteW(
@@ -103,8 +118,41 @@ fn open_application(image: &Path) -> IntegrationResult {
     }
 }
 
+fn open_from_desktop(target: &Path, working: &Path) -> windows::core::Result<()> {
+    let path = |p: &Path| BSTR::from_wide(&p.as_os_str().encode_wide().collect::<Vec<_>>());
+    let empty = VARIANT::default();
+    let mut hwnd = 0;
+    // SAFETY: The caller holds an STA apartment. All interfaces and input variants
+    // remain alive through the synchronous automation calls to the desktop view.
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let desktop =
+            windows.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?;
+        let browser: IShellBrowser = desktop
+            .cast::<IServiceProvider>()?
+            .QueryService(&SID_STopLevelBrowser)?;
+        let background: IDispatch = browser
+            .QueryActiveShellView()?
+            .GetItemObject(SVGIO_BACKGROUND)?;
+        let shell: IShellDispatch2 = background
+            .cast::<IShellFolderViewDual>()?
+            .Application()?
+            .cast()?;
+        shell.ShellExecute(
+            &path(target),
+            &empty,
+            &VARIANT::from(path(working)),
+            &VARIANT::from("open"),
+            &VARIANT::from(SW_SHOWNORMAL.0),
+        )
+    }
+}
+
 fn open_uninstaller(image: &Path) -> IntegrationResult {
     let package = installed_package(image)?;
+    if package.receipt.scope.elevate(image)? {
+        return Ok(());
+    }
     package.registration(UNINSTALL_KEY)?;
 
     let temp = std::env::temp_dir()
@@ -173,16 +221,15 @@ fn run_worker(image: &Path, root: &Path, id: &OsStr) -> IntegrationResult {
     if package.id != id {
         return Err(tr("uninstall.id_mismatch").to_owned());
     }
-    let location = HSTRING::from(shell_path(&package.root).to_string_lossy().as_ref());
     let config = SetupConfig::parse(&package.receipt.index.config);
     window::run(
         Some(Removal {
             package,
             image,
-            location,
             cleanup_warning,
         }),
         &config,
+        None,
         None,
     )
     .map_err(|error| i18n::error("uninstall.open_window", error))
@@ -191,7 +238,6 @@ fn run_worker(image: &Path, root: &Path, id: &OsStr) -> IntegrationResult {
 pub(crate) struct Removal {
     package: Package,
     image: PathBuf,
-    pub(crate) location: HSTRING,
     pub(crate) cleanup_warning: Option<HSTRING>,
 }
 
@@ -303,7 +349,7 @@ fn remove_payload(package: &Package) -> IntegrationResult {
     Ok(())
 }
 
-fn owned_path(root: &Path, name: &str) -> IntegrationResult<Option<PathBuf>> {
+pub(super) fn owned_path(root: &Path, name: &str) -> IntegrationResult<Option<PathBuf>> {
     let mut path = root.to_owned();
     let mut parts = name.split('/').peekable();
     while let Some(part) = parts.next() {

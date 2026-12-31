@@ -20,8 +20,8 @@ pub(crate) enum CompletionOption {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CompletionOptions {
-    shortcut: bool,
-    startup: bool,
+    pub(crate) shortcut: bool,
+    pub(crate) startup: bool,
 }
 
 impl CompletionOptions {
@@ -62,6 +62,7 @@ pub(crate) enum Action {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Wizard {
+    pub(crate) upgrading: bool,
     pub(crate) flow: Flow,
     pub(crate) page: Page,
     pub(crate) completion: CompletionOptions,
@@ -80,13 +81,21 @@ impl Wizard {
         self.flow == Flow::Install && self.page == Page::Ready
     }
 
+    pub(crate) fn loaded(&mut self) -> Action {
+        if self.page != Page::Loading {
+            return Action::None;
+        }
+        self.page = Page::Ready;
+        Action::ShowPage
+    }
+
     pub(crate) fn primary(&mut self) -> Action {
         match self.page {
-            Page::Result(Outcome::Failure | Outcome::Cancelled) => {
+            Page::Result(Outcome::Failure | Outcome::Cancelled) if !self.upgrading => {
                 self.page = Page::Ready;
                 Action::ShowPage
             }
-            Page::Ready => {
+            Page::Ready | Page::Result(Outcome::Failure | Outcome::Cancelled) => {
                 self.last_timer = self.last_timer.wrapping_add(1).max(1);
                 self.page = Page::Progress(Progress {
                     timer: self.last_timer,
@@ -166,6 +175,42 @@ impl Wizard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrades_wait_for_confirmation_before_starting_and_retry_the_chosen_directory() {
+        let mut wizard = Wizard {
+            page: Page::Loading,
+            ..Wizard::default()
+        };
+        assert_eq!(wizard.loaded(), Action::ShowPage);
+        assert!(wizard.shows_directory());
+
+        wizard.upgrading = true;
+        wizard.page = Page::Loading;
+        assert_eq!(wizard.loaded(), Action::ShowPage);
+        assert!(wizard.shows_directory());
+        assert_eq!(wizard.loaded(), Action::None);
+        assert_eq!(wizard.primary(), Action::Start(1));
+        assert!(!wizard.shows_directory());
+        assert_eq!(
+            wizard.operation_finished(1, Outcome::Failure),
+            Action::StopTimer(1)
+        );
+        assert_eq!(wizard.primary(), Action::Start(2));
+        assert_eq!(
+            wizard.operation_finished(2, Outcome::Cancelled),
+            Action::StopTimer(2)
+        );
+        assert_eq!(wizard.primary(), Action::Start(3));
+        assert_eq!(
+            wizard.operation_finished(3, Outcome::Success),
+            Action::StopTimer(3)
+        );
+        assert_eq!(
+            wizard.primary(),
+            Action::Finish(CompletionOptions::default())
+        );
+    }
 
     #[test]
     fn uninstall_can_be_declined_and_finishes_without_installation_choices() {

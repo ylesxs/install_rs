@@ -3,7 +3,7 @@
 
 # 产品信息
 
-# 窗口标题和 Windows 卸载列表中的产品名。省略时为 InstallRs App。
+# 窗口标题、安装与更新的目录页和完成页图标下方、Windows 卸载列表中的产品名。省略时为 InstallRs App。
 product_name=My App
 
 # 安装 EXE 的应用名称，用于版本资源中的产品名称、文件说明和原始文件名。留空时使用 InstallRs。
@@ -12,6 +12,14 @@ product_name=My App
 # 当前用户的卸载登记标识。可填 GUID 或不含斜杠的产品标识，省略时为每次安装生成标识。
 # 同一用户已有相同标识的登记时，安装器会保留原有安装并提示冲突。
 # app_guid={4e1bd3fe-b2cc-4234-af58-579777c4441f}
+
+# 可选。迁移 Electron NSIS 旧包并允许后续升级时修改目录。须沿用旧 app_guid、product_name 和根目录 app_exe。
+# 匹配后预填原路径，可编辑完整路径或点击「更换目录」。选中盘符或非空父目录时预填应用子目录。
+# 确认更新后才请求原目录中的应用正常退出。
+# upgrade=electron-nsis
+
+# 可选。默认 zlib（6 级），也可用 zstd（10 级）。逐文件压缩，不变小的文件以原样存储。
+# compression=zstd
 
 # 在 Windows 卸载列表显示的版本。省略时使用安装器版本。
 product_version=1.0.0
@@ -38,6 +46,10 @@ payload_dir=app
 # 省略时查找产品名.exe。找不到同名文件或显式填写 app_exe= 时打开安装目录。
 # 打包时继承该 EXE 的图标。没有可用图标时，安装包使用默认图标。
 # app_exe=My App.exe
+
+# 可选，默认 false。设为 true 时，安装或更新成功后点击「完成」会关闭向导，再启动应用一次。
+# 需要包内存在 app_exe 指定的 EXE 或可自动识别的产品名.exe。与「开机自启动」独立。
+# launch_on_finish=true
 
 # 安装界面配置
 
